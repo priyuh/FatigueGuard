@@ -1,0 +1,83 @@
+import React from 'react';
+import { Card } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Bell, BellOff, BellRing, CheckCircle2, XCircle, HelpCircle } from 'lucide-react';
+import { useFatigue } from '@/lib/FatigueContext';
+import { formatDistanceToNowStrict } from 'date-fns';
+
+export function NotificationStatusCard() {
+  const { notifPermission, requestNotifPermission, lastNotifTime } = useFatigue();
+
+  const permissionIcon = {
+    granted:     <CheckCircle2 className="w-4 h-4 text-green-400" />,
+    denied:      <XCircle      className="w-4 h-4 text-destructive" />,
+    default:     <HelpCircle   className="w-4 h-4 text-yellow-400" />,
+    unsupported: <BellOff      className="w-4 h-4 text-muted-foreground" />,
+  }[notifPermission];
+
+  const permissionLabel = {
+    granted:     'Notifications enabled',
+    denied:      'Notifications blocked',
+    default:     'Permission not yet granted',
+    unsupported: 'Not supported in this browser',
+  }[notifPermission];
+
+  const canRequest = notifPermission === 'default';
+
+  return (
+    <Card className="p-4 glass-panel">
+      <div className="flex items-center gap-2 mb-3">
+        <BellRing className="w-4 h-4 text-cyan-400" />
+        <h3 className="text-sm font-semibold">Notification Status</h3>
+      </div>
+
+      <div className="space-y-2">
+        {/* Permission row */}
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            {permissionIcon}
+            <span className="text-xs text-muted-foreground">{permissionLabel}</span>
+          </div>
+          {canRequest && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-6 px-2 text-[11px] border-cyan-400/40 text-cyan-400 hover:bg-cyan-400/10"
+              onClick={requestNotifPermission}
+            >
+              Enable
+            </Button>
+          )}
+        </div>
+
+        {/* Last notification */}
+        <div className="flex items-center gap-2">
+          <Bell className="w-4 h-4 text-muted-foreground/60 shrink-0" />
+          <span className="text-xs text-muted-foreground">
+            {lastNotifTime > 0
+              ? `Last sent ${formatDistanceToNowStrict(new Date(Date.now() - lastNotifTime))} ago`
+              : 'No notifications sent yet'}
+          </span>
+        </div>
+
+        {/* Explainer */}
+        {notifPermission === 'granted' && (
+          <p className="text-[11px] text-muted-foreground/60 leading-snug pt-1 border-t border-white/5">
+            Background alerts will be sent even when this tab is not active.
+            Minimum 60 s between notifications.
+          </p>
+        )}
+        {notifPermission === 'denied' && (
+          <p className="text-[11px] text-destructive/70 leading-snug pt-1 border-t border-white/5">
+            Notifications are blocked. Enable them in your browser settings to receive background alerts.
+          </p>
+        )}
+        {notifPermission === 'default' && (
+          <p className="text-[11px] text-muted-foreground/60 leading-snug pt-1 border-t border-white/5">
+            Enable notifications to receive fatigue alerts when you're working in another tab.
+          </p>
+        )}
+      </div>
+    </Card>
+  );
+}

@@ -1,0 +1,251 @@
+Improve the existing FatigueGuard project by adding a stronger background-alert architecture and new beta modes. Do not rebuild from scratch unless necessary. Refactor the current codebase so these features work as reliably as possible in a browser-based MVP, and clearly handle browser limitations with graceful fallbacks.
+
+Main goals:
+1. Make Driving Mode a clearly labeled beta feature
+2. Add a new Sleep Mode as a clearly labeled beta feature
+3. Add a notification system so users can still receive alerts while working in another tab or window
+4. Make monitoring continue as much as possible when the web app is not the active tab, with honest handling of browser limitations
+5. If true continuous background webcam monitoring is not fully possible in-browser, implement the best feasible fallback and clearly communicate the monitoring state
+
+Important product requirement:
+This should feel like a polished hackathon-ready MVP that supports “background-aware fatigue alerts,” while being transparent about technical/browser constraints.
+
+Implement the following:
+
+1. Beta mode labeling and structure
+Update the mode system so that:
+- Work Mode remains standard
+- Study Mode remains standard
+- Driving Mode is labeled “Beta”
+- Sleep Mode is added and labeled “Beta”
+
+In the UI, show badges such as:
+- Driving Mode (Beta)
+- Sleep Mode (Beta)
+
+Add a short tooltip or info text explaining beta modes are experimental and may require calibration.
+
+2. Driving Mode improvements
+Driving Mode should feel safety-oriented and more sensitive than the other modes.
+
+Driving Mode behavior:
+- lower tolerance for prolonged eye closure
+- lower tolerance for repeated nodding
+- lower tolerance for sustained downward head posture
+- stronger alert escalation wording
+- safety-focused recommendations such as:
+  - “High fatigue risk detected — pull over safely if needed”
+  - “Extended eye closure detected”
+  - “Take a recovery break before continuing”
+- more aggressive alert thresholds than work or study mode
+
+Also add a “simulated driving monitoring” note in the UI so it is clear this is not a certified driving safety product.
+
+3. Add Sleep Mode as a beta feature
+Sleep Mode should be focused on sleep onset / drowsiness observation rather than work productivity.
+
+Sleep Mode behavior:
+- track prolonged eye closure
+- track slower blink patterns
+- track repeated yawning
+- track sustained relaxed/downward head posture
+- classify states like:
+  - Awake
+  - Drowsy
+  - Near Sleep Onset
+- recommendations or labels should be sleep-oriented, such as:
+  - “Drowsiness increasing”
+  - “Possible sleep onset behavior detected”
+  - “Session indicates reduced wakefulness”
+
+Sleep Mode should also be clearly labeled beta and include a note that it is a wellness demo feature, not a medical-grade sleep diagnostic tool.
+
+4. Notification system for alerts outside the active web app
+Add a real browser notification system so the user can still receive fatigue alerts when they are not actively looking at the app.
+
+Implement:
+- Notification permission request flow
+- Browser notifications for medium and high severity alerts
+- Clear alert titles and bodies, for example:
+  - “FatigueGuard Alert: High fatigue risk detected”
+  - “Break recommended: fatigue indicators rising”
+  - “Driving Beta Alert: prolonged eye closure detected”
+- Debounce and cooldown logic so notifications are not spammy
+- Different notification text depending on mode
+- Notification click behavior should bring the user back to the app/tab if possible
+
+Also add in-app alert history showing:
+- time
+- mode
+- severity
+- notification sent or not
+- recommendation
+
+5. Background monitoring behavior when app is not active
+Right now the app should do better when the user switches tabs or works on something else.
+
+Implement the best possible browser-friendly architecture for background behavior:
+- detect tab visibility with the Page Visibility API
+- detect window focus/blur state
+- distinguish:
+  - fully active monitoring
+  - limited background monitoring
+  - paused monitoring
+- show this clearly in the UI with a monitoring state badge
+
+Possible monitoring states:
+- Active Monitoring
+- Background Monitoring (Limited)
+- Paused: Camera or browser restricted
+
+Goal:
+When the tab is not active, keep monitoring working as much as browser behavior allows. If the browser throttles or pauses real-time webcam analysis, do not fake full monitoring. Instead:
+- keep lightweight state and timers where possible
+- preserve alert logic and last known state
+- continue notifications if new fatigue events are still being detected
+- if real analysis cannot continue, switch to a transparent limited or paused state
+- do not let hidden-tab gaps corrupt session analytics
+
+6. Service worker / background-capable notification infrastructure
+Where feasible, add service-worker-based notification support and a cleaner notification pipeline.
+
+Implement:
+- service worker registration if appropriate for the app architecture
+- a notification utility module
+- queued alerts with cooldowns
+- fallback to in-app banners if notification permission is denied
+
+Important:
+Do not overclaim what service workers can do with webcam data. Keep the logic honest. Use service workers mainly for notification support, state persistence, and app-level background UX if helpful.
+
+7. Best feasible approach for “still work while not on the web app”
+Because browser webcam processing may be limited in hidden tabs, implement the best practical workaround for an MVP:
+
+- keep the webcam session active while possible
+- reduce processing frequency when tab loses focus, instead of pretending full-speed analysis continues
+- persist recent rolling-window state
+- when the tab resumes, recover smoothly without score spikes
+- preserve monitoring mode and alert history
+- add explicit browser limitation messaging
+
+Add a small UI message such as:
+“Background monitoring is best-effort in the browser. Alert reliability may vary when the app is not visible.”
+
+If there is a way in the current architecture to continue partial analysis while out of focus, implement it. Otherwise, degrade gracefully and transparently.
+
+8. New monitoring controller
+Create or refactor a monitoring controller module that centrally manages:
+- visibility state
+- focus state
+- camera state
+- processing rate
+- notification eligibility
+- background mode behavior
+- paused/limited/active labels
+
+This controller should decide whether the app is:
+- actively analyzing at full rate
+- analyzing at reduced rate
+- paused due to browser/camera constraints
+
+9. Mode-aware notifications and recommendations
+Make notifications and recommendations mode-aware.
+
+Examples:
+Work Mode:
+- “Performance dip likely — take a short break”
+- “Fatigue indicators rising during work session”
+
+Study Mode:
+- “Learning effectiveness may be dropping”
+- “Short recovery break recommended before continuing”
+
+Driving Mode (Beta):
+- “High fatigue risk detected — prioritize safety”
+- “Extended eye closure detected in Driving Beta Mode”
+
+Sleep Mode (Beta):
+- “Drowsiness increasing”
+- “Possible sleep onset behavior detected”
+
+10. UI updates
+Update the dashboard to include:
+- mode selector with beta labels
+- monitoring state badge
+- notification status card showing:
+  - notifications enabled/disabled
+  - last notification time
+  - permission status
+- alert history panel with notification delivery state
+- small browser limitation note
+- sleep mode state panel when Sleep Mode is selected
+- stronger driving mode warning visuals when Driving Mode is selected
+
+11. Session analytics updates
+Ensure session analytics correctly account for:
+- background vs active monitoring time
+- paused periods
+- notification events
+- mode-specific fatigue classifications
+
+Do not treat paused hidden-tab time as real monitored time.
+
+12. Developer/demo mode improvements
+Update demo mode so I can simulate:
+- background monitoring state
+- notification events
+- driving risk events
+- sleep onset / drowsiness events
+- high fatigue alerts while tab is inactive if feasible
+
+This is important for hackathon demos.
+
+13. README updates
+Update the README to explain:
+- Driving Mode Beta
+- Sleep Mode Beta
+- notification system
+- background monitoring architecture
+- browser limitations for webcam analysis in inactive tabs
+- what “limited background monitoring” means
+- privacy and notification permissions
+- how to test notifications and background behavior
+
+14. Technical expectations
+- keep the project Replit-compatible
+- do not add unnecessary heavy dependencies
+- prefer working browser APIs and clear fallback logic
+- refactor cleanly instead of patching messily
+- keep code modular and readable
+- ensure the app still runs end-to-end
+- fix broken imports and state wiring if needed
+- do not leave placeholder code
+
+15. Important honesty requirement
+Do not falsely imply that a hidden browser tab always supports full real-time webcam monitoring. Build the best achievable browser MVP with:
+- honest state handling
+- notifications
+- reduced-rate or limited background behavior where possible
+- graceful degradation
+- clear UX communication
+
+Suggested modules/components to update:
+- mode configuration
+- monitoring_controller
+- notification_manager
+- service_worker registration if appropriate
+- fatigue scorer
+- alert manager
+- session store
+- monitoring state badge
+- notification status card
+- alert history
+- mode selector
+- README
+
+After implementing, provide:
+- updated file structure
+- summary of what changed
+- setup/run instructions
+- notification permission behavior
+- explanation of how background monitoring works in practice

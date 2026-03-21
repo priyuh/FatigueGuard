@@ -1,9 +1,10 @@
 import React from 'react';
 import { motion } from 'framer-motion';
 import { useFatigue } from '@/lib/FatigueContext';
+import { getLevelLabel } from '@/lib/mode-config';
 
 export function FatigueGauge() {
-  const { metrics } = useFatigue();
+  const { metrics, mode } = useFatigue();
   const { score, level } = metrics;
 
   // Arc math
@@ -64,7 +65,7 @@ export function FatigueGauge() {
       
       <div className="mt-6 text-center">
         <h3 className="text-lg font-semibold text-foreground capitalize tracking-wide" style={{ color }}>
-          {level.replace('_', ' ')}
+          {getLevelLabel(mode, level)}
         </h3>
         <p className="text-sm text-muted-foreground mt-2 max-w-[220px] mx-auto leading-relaxed">
           {metrics.reason}

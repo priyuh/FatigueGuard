@@ -3,6 +3,8 @@ import { useFatigueEngine, OperatingMode, FatigueMetrics } from '@/hooks/use-fat
 import { getModeConfig } from '@/lib/mode-config';
 import { useSaveSessionEvent } from '@workspace/api-client-react';
 import { useToast } from '@/hooks/use-toast';
+import { notificationManager, NotificationPermissionState } from '@/lib/notification-manager';
+import { monitoringController, MonitoringState, MonitoringStatus } from '@/lib/monitoring-controller';
 
 export interface Alert {
   id: string;
@@ -11,6 +13,8 @@ export interface Alert {
   message: string;
   recommendation: string;
   fatigueScore: number;
+  mode: OperatingMode;
+  notificationSent: boolean;
 }
 
 interface FatigueContextType {
@@ -31,17 +35,23 @@ interface FatigueContextType {
   alertHistory: Alert[];
   sessionHistory: { time: string; score: number }[];
   // Study sprint
-  sprintDuration: number | null;   // chosen sprint in seconds, null = no sprint
+  sprintDuration: number | null;
   setSprintDuration: (d: number | null) => void;
-  sprintRemaining: number | null;  // countdown in seconds, null = not running
+  sprintRemaining: number | null;
   startSprint: () => void;
   stopSprint: () => void;
+  // Notifications
+  notifPermission: NotificationPermissionState;
+  requestNotifPermission: () => Promise<void>;
+  lastNotifTime: number;
+  // Monitoring state
+  monitoringStatus: MonitoringStatus;
 }
 
 const FatigueContext = createContext<FatigueContextType | null>(null);
 
 export function FatigueProvider({ children }: { children: React.ReactNode }) {
-  const [mode, setMode]         = useState<OperatingMode>('work');
+  const [mode, setMode]           = useState<OperatingMode>('work');
   const [isDemoMode, setDemoMode] = useState(false);
   const [isDebugMode, setDebugMode] = useState(false);
   const [activeAlert, setActiveAlert] = useState<Alert | null>(null);
@@ -50,12 +60,52 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
   const [sprintDuration, setSprintDuration] = useState<number | null>(25 * 60);
   const [sprintRemaining, setSprintRemaining] = useState<number | null>(null);
 
+  // Notification state (sync from singleton)
+  const [notifPermission, setNotifPermission] = useState<NotificationPermissionState>(
+    notificationManager.permission
+  );
+  const [lastNotifTime, setLastNotifTime] = useState(0);
+
+  // Monitoring state (sync from singleton)
+  const [monitoringStatus, setMonitoringStatus] = useState<MonitoringStatus>(
+    monitoringController.status
+  );
+
   const { videoRef, canvasRef, state } = useFatigueEngine(mode, isDemoMode);
   const { isReady, faceDetected, isTabVisible, metrics } = state;
   const { toast } = useToast();
   const saveEvent = useSaveSessionEvent();
   const lastAlertTime = useRef(0);
   const sprintIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Sync notification manager state
+  useEffect(() => {
+    return notificationManager.subscribe(() => {
+      setNotifPermission(notificationManager.permission);
+      setLastNotifTime(notificationManager.timeSinceLastNotification());
+    });
+  }, []);
+
+  // Sync monitoring controller state
+  useEffect(() => {
+    return monitoringController.subscribe(status => {
+      setMonitoringStatus(status);
+    });
+  }, []);
+
+  // Update monitoring controller when camera becomes ready
+  useEffect(() => {
+    monitoringController.setCameraActive(isReady);
+  }, [isReady]);
+
+  // Register service worker
+  useEffect(() => {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker
+        .register('/sw.js')
+        .catch(err => console.warn('[SW] Registration failed:', err));
+    }
+  }, []);
 
   // Session chart (every 2 s, up to 5 min)
   useEffect(() => {
@@ -73,7 +123,8 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
 
   // Alert manager
   useEffect(() => {
-    if (!isTabVisible && !isDemoMode) return;
+    // Allow alerts in demo mode, or when face detected, regardless of tab visibility
+    if (!faceDetected && !isDemoMode) return;
 
     const now = Date.now();
     const cooldown = isDemoMode ? 8000 : 30000;
@@ -83,22 +134,35 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
     let alertType: Alert['type'] | null = null;
     let message = '';
     let recommendation = '';
+    let notifMsg = '';
 
     if (metrics.level === 'high_risk') {
       alertType = 'urgent_high_risk';
       message = cfg.alertMessages.high;
       recommendation = cfg.recommendations.high;
+      notifMsg = cfg.notificationMessages.high;
     } else if (metrics.level === 'moderate') {
       alertType = 'moderate_break';
       message = cfg.alertMessages.moderate;
       recommendation = cfg.recommendations.moderate;
+      notifMsg = cfg.notificationMessages.moderate;
     } else if (metrics.level === 'mild' && metrics.score > 40) {
       alertType = 'subtle_warning';
       message = cfg.alertMessages.mild;
       recommendation = cfg.recommendations.mild;
+      notifMsg = cfg.notificationMessages.mild;
     }
 
     if (!alertType) return;
+
+    const severity = alertType === 'urgent_high_risk' ? 'high' : alertType === 'moderate_break' ? 'moderate' : 'mild';
+
+    // Send browser notification (especially useful when tab is not visible)
+    const notifTitle = `FatigueGuard${cfg.isBeta ? ` (${mode} Beta)` : ''}: ${severity === 'high' ? 'High Alert' : severity === 'moderate' ? 'Warning' : 'Reminder'}`;
+    const notifSent = notificationManager.send(notifTitle, notifMsg, mode, severity);
+    if (notifSent) {
+      setLastNotifTime(Date.now());
+    }
 
     const newAlert: Alert = {
       id: String(now),
@@ -107,6 +171,8 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
       message,
       recommendation,
       fatigueScore: metrics.score,
+      mode,
+      notificationSent: notifSent,
     };
 
     setActiveAlert(newAlert);
@@ -129,12 +195,15 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
       },
     });
 
-    toast({
-      title: message,
-      description: recommendation,
-      variant: alertType === 'urgent_high_risk' ? 'destructive' : 'default',
-    });
-  }, [metrics.score, metrics.level, isDemoMode, isTabVisible, mode]);
+    // Only show in-app toast when user is looking at the tab
+    if (isTabVisible) {
+      toast({
+        title: message,
+        description: recommendation,
+        variant: alertType === 'urgent_high_risk' ? 'destructive' : 'default',
+      });
+    }
+  }, [metrics.score, metrics.level, isDemoMode, faceDetected, isTabVisible, mode]);
 
   // Periodic backend sync (15 s)
   useEffect(() => {
@@ -182,6 +251,11 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
 
   const dismissAlert = () => setActiveAlert(null);
 
+  const requestNotifPermission = async () => {
+    await notificationManager.requestPermission();
+    setNotifPermission(notificationManager.permission);
+  };
+
   return (
     <FatigueContext.Provider value={{
       mode, setMode,
@@ -193,6 +267,8 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
       sessionHistory,
       sprintDuration, setSprintDuration,
       sprintRemaining, startSprint, stopSprint,
+      notifPermission, requestNotifPermission, lastNotifTime,
+      monitoringStatus,
     }}>
       {children}
     </FatigueContext.Provider>

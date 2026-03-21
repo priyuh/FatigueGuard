@@ -3,6 +3,7 @@ import { FaceMesh, Results } from '@mediapipe/face_mesh';
 import { getEAR, getMAR, getHeadPose, clamp } from '@/lib/math-utils';
 import { YawnDetector, PostureAnalyzer, PostureDebugInfo, SignalSmoother } from '@/lib/detectors';
 import { OperatingMode, getModeConfig } from '@/lib/mode-config';
+import { monitoringController } from '@/lib/monitoring-controller';
 
 export type { OperatingMode };
 export type PostureState = 'stable' | 'slight_droop' | 'sustained_droop' | 'nodding' | 'instability';
