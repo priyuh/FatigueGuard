@@ -1,0 +1,218 @@
+Build a hackathon-ready web app called “FatigueGuard” that detects user tiredness/fatigue in real time from a webcam feed and presents it as a polished health/wellness product.
+
+Tech stack:
+- Frontend: React + TypeScript + clean modern dashboard UI
+- Backend: Python Flask or FastAPI
+- Computer vision: MediaPipe Face Mesh and OpenCV
+- Charts: simple interactive line chart for fatigue score over time
+- Keep the architecture modular and easy to explain in a hackathon demo
+
+Main product goal:
+Create a real-time fatigue monitoring system that uses webcam-based facial signals to estimate a fatigue score, classify the current fatigue level, trigger smart alerts with cooldown logic, and display session analytics in a dashboard. The system should feel like a real product, not just a webcam demo.
+
+Core requirements:
+
+1. Webcam capture
+- Access the user webcam from the browser
+- Show a live webcam preview on the dashboard
+- Analyze frames at a throttled rate for performance, such as 5 to 10 FPS for processing
+- Display an indicator showing camera connected/disconnected
+
+2. Facial landmark detection
+- Use MediaPipe Face Mesh to detect facial landmarks in real time
+- Focus on signals needed for fatigue detection:
+  - eye openness / eye aspect ratio
+  - blink detection
+  - prolonged eye closure
+  - mouth openness / yawn detection
+  - head pitch / head nodding
+- Draw a subtle facial landmark overlay on the webcam feed for demo wow-factor
+
+3. Signal extraction layer
+Implement a modular signal extraction pipeline that outputs structured metrics for each processed frame. Include:
+- timestamp
+- face_detected
+- left_eye_openness
+- right_eye_openness
+- blink_detected
+- mouth_open_ratio
+- yawn_detected
+- head_pitch
+- head_yaw
+- possible_head_nod
+
+Make this a clean reusable module.
+
+4. Rolling time-window buffer
+- Maintain a rolling buffer of recent frame metrics, such as the last 60 seconds
+- Aggregate features over the rolling window instead of making decisions from a single frame
+- Compute:
+  - blink rate
+  - count of long blinks
+  - PERCLOS approximation
+  - yawn count in recent window
+  - average head pitch
+  - head nod count
+  - fatigue trend over time
+
+5. Fatigue scoring engine
+Build a rule-based fatigue scoring engine first, not a heavy ML model. It should:
+- Combine recent features into a fatigue score from 0 to 100
+- Classify fatigue levels such as:
+  - Focused
+  - Mild fatigue
+  - Moderate fatigue
+  - High risk
+- Return a reason/explanation for the score, such as:
+  - “High eye-closure percentage detected”
+  - “Repeated yawns and head nodding observed”
+- Return a confidence estimate if reasonable
+
+Example logic:
+- high eye closure percentage increases score
+- repeated yawns increase score
+- prolonged eye closure increases score a lot
+- repeated head nodding increases score
+- abnormal blink behavior increases score
+Clamp score between 0 and 100
+
+6. Alert orchestration system
+Build an alert manager separate from the fatigue scoring logic. It should:
+- Watch the fatigue score
+- Trigger different alert severities based on thresholds
+- Avoid spamming with cooldown logic
+- Escalate only when fatigue worsens
+- Support alert types:
+  - subtle warning
+  - moderate “take a short break”
+  - urgent “high fatigue risk”
+- Map dominant reasons to suggested interventions, such as:
+  - rest eyes
+  - hydrate
+  - stand up and stretch
+  - take a 5-minute break
+
+7. Session analytics storage
+Do not store raw video.
+Store only structured session metrics and events such as:
+- timestamp
+- fatigue score
+- fatigue level
+- blink rate
+- PERCLOS
+- yawn count
+- head nod count
+- alert triggered
+- recommendation shown
+Keep it lightweight, either in memory or simple local persistence for the session.
+
+8. Frontend dashboard
+Create a polished single-page dashboard with these panels:
+- Live webcam panel with landmark overlay
+- Current fatigue score card
+- Current fatigue level badge with color state
+- “Why this score?” explanation panel
+- Timeline graph of fatigue score over time
+- Event/alert history panel
+- Small metrics cards for blink rate, yawn count, eye closure percentage, and head posture trend
+
+The UI should look hackathon-demo ready:
+- modern
+- clean
+- card-based
+- responsive
+- dark or sleek neutral theme
+- visually impressive but not cluttered
+
+9. Modes
+Add a simple mode selector:
+- Work mode
+- Study mode
+- Driving mode
+
+Each mode should adjust thresholds or sensitivity slightly and update labels/recommendations accordingly. Even if driving mode is just a simulation mode, structure it cleanly.
+
+10. Privacy messaging
+Include a privacy panel or note in the UI that says:
+- video is processed locally or only used for live analysis
+- raw webcam footage is not stored
+- only fatigue metrics are saved for the session
+
+11. Code structure
+Organize the project into clear modules/components.
+
+Suggested frontend components:
+- WebcamFeed
+- FatigueGauge
+- StatusBadge
+- AlertBanner
+- SessionChart
+- MetricsCards
+- AlertHistory
+- ModeSelector
+- PrivacyNotice
+
+Suggested backend or logic modules:
+- frame_capture
+- landmark_detector
+- signal_extractor
+- rolling_buffer
+- fatigue_scorer
+- alert_manager
+- session_store
+
+12. Demo-friendly behavior
+Make the app easy to demo even if real fatigue is hard to reproduce live. Include a developer/demo mode toggle that can simulate:
+- blink spikes
+- yawns
+- increasing eye-closure percentage
+- head nodding
+So the fatigue score and alerts can visibly change during a presentation.
+
+13. API and data flow
+Create a clean architecture where:
+- frontend handles webcam and dashboard
+- backend or processing layer handles fatigue analysis
+- structured metrics are passed clearly between systems
+Document the data flow in comments or README:
+Webcam → landmarks → signals → rolling window → fatigue score → alerts → dashboard
+
+14. README
+Generate a strong README for hackathon use that includes:
+- product overview
+- problem solved
+- key features
+- architecture overview
+- how fatigue score is computed
+- privacy considerations
+- setup instructions
+- future improvements
+- demo pitch summary
+
+15. Quality expectations
+- The app must run end-to-end
+- Use modular, readable code
+- Add comments where useful
+- Avoid placeholder junk
+- Make it feel like a polished MVP
+- Prefer working functionality over overengineering
+
+16. Nice-to-have if time permits
+- baseline calibration for the user in the first 20 to 30 seconds
+- trend prediction such as “fatigue risk increasing”
+- audio alert
+- export session summary
+- better explanation panel for why fatigue is increasing
+
+Please generate the complete project with:
+- frontend
+- backend
+- file structure
+- key implementation code
+- setup instructions
+- README
+- sample fatigue scoring logic
+- demo mode
+- polished UI
+
+Prioritize a working hackathon MVP first, then polish.

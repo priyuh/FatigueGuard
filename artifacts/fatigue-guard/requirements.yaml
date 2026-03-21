@@ -1,0 +1,17 @@
+packages:
+  "@mediapipe/face_mesh": "Core dependency for facial landmark detection"
+  "recharts": "Data visualization for session fatigue chart"
+  "date-fns": "Time formatting for chart axes and alert history"
+  "framer-motion": "Smooth animations for gauges, alerts, and micro-interactions"
+  "clsx": "Utility for conditional class names"
+  "tailwind-merge": "Utility for merging tailwind classes"
+  "lucide-react": "Icons for UI"
+
+images:
+  - path: "artifacts/fatigue-guard/public/images/hero-bg.png"
+    description: "Abstract dark health-tech background with subtle cyan and deep blue glowing data lines, minimal, professional"
+    aspect_ratio: "16:9"
+
+notes:
+  - "Using in-browser MediaPipe for privacy-preserving AI processing."
+  - "Relying on @workspace/api-client-react for generated TanStack Query hooks."

@@ -1,0 +1,31 @@
+kind = "web"
+previewPath = "/"
+title = "FatigueGuard"
+version = "1.0.0"
+id = "artifacts/fatigue-guard"
+router = "path"
+
+[[integratedSkills]]
+name = "react-vite"
+version = "1.0.0"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 18753
+
+[services.development]
+run = "pnpm --filter @workspace/fatigue-guard run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/fatigue-guard", "run", "build" ]
+publicDir = "artifacts/fatigue-guard/dist/public"
+serve = "static"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "18753"
+BASE_PATH = "/"

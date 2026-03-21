@@ -1,15 +1,16 @@
 openapi: 3.1.0
 info:
-  # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
-  description: API specification
+  description: FatigueGuard API specification
 servers:
   - url: /api
     description: Base API path
 tags:
   - name: health
     description: Health operations
+  - name: session
+    description: Session analytics and event storage
 paths:
   /healthz:
     get:
@@ -24,6 +25,95 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  /session/events:
+    post:
+      operationId: saveSessionEvent
+      tags: [session]
+      summary: Save a session event
+      description: Save a fatigue monitoring event to the session store
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionEventInput"
+      responses:
+        "201":
+          description: Event saved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionEvent"
+    get:
+      operationId: getSessionEvents
+      tags: [session]
+      summary: Get session events
+      description: Retrieve all session events for the current session
+      responses:
+        "200":
+          description: List of session events
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SessionEvent"
+
+  /session/events/{id}:
+    get:
+      operationId: getSessionEvent
+      tags: [session]
+      summary: Get a session event
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Session event
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionEvent"
+        "404":
+          description: Not found
+
+  /session/summary:
+    get:
+      operationId: getSessionSummary
+      tags: [session]
+      summary: Get session summary
+      description: Aggregate statistics for the current session
+      responses:
+        "200":
+          description: Session summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionSummary"
+
+  /session/clear:
+    delete:
+      operationId: clearSession
+      tags: [session]
+      summary: Clear session
+      description: Clear all session events
+      responses:
+        "200":
+          description: Session cleared
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                required:
+                  - message
+
 components:
   schemas:
     HealthStatus:
@@ -34,3 +124,103 @@ components:
       required:
         - status
 
+    SessionEventInput:
+      type: object
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        fatigueScore:
+          type: number
+        fatigueLevel:
+          type: string
+        blinkRate:
+          type: number
+        perclos:
+          type: number
+        yawnCount:
+          type: integer
+        headNodCount:
+          type: integer
+        alertTriggered:
+          type: ["boolean", "null"]
+        alertType:
+          type: ["string", "null"]
+        recommendation:
+          type: ["string", "null"]
+        mode:
+          type: string
+      required:
+        - timestamp
+        - fatigueScore
+        - fatigueLevel
+        - blinkRate
+        - perclos
+        - yawnCount
+        - headNodCount
+
+    SessionEvent:
+      type: object
+      properties:
+        id:
+          type: integer
+        timestamp:
+          type: string
+          format: date-time
+        fatigueScore:
+          type: number
+        fatigueLevel:
+          type: string
+        blinkRate:
+          type: number
+        perclos:
+          type: number
+        yawnCount:
+          type: integer
+        headNodCount:
+          type: integer
+        alertTriggered:
+          type: ["boolean", "null"]
+        alertType:
+          type: ["string", "null"]
+        recommendation:
+          type: ["string", "null"]
+        mode:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+      required:
+        - id
+        - timestamp
+        - fatigueScore
+        - fatigueLevel
+        - blinkRate
+        - perclos
+        - yawnCount
+        - headNodCount
+        - mode
+        - createdAt
+
+    SessionSummary:
+      type: object
+      properties:
+        totalEvents:
+          type: integer
+        avgFatigueScore:
+          type: number
+        maxFatigueScore:
+          type: number
+        totalAlerts:
+          type: integer
+        sessionDuration:
+          type: number
+        highRiskPeriods:
+          type: integer
+      required:
+        - totalEvents
+        - avgFatigueScore
+        - maxFatigueScore
+        - totalAlerts
+        - sessionDuration
+        - highRiskPeriods
