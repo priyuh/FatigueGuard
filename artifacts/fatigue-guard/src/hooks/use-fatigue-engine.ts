@@ -3,12 +3,12 @@ import { FaceMesh, Results } from '@mediapipe/face_mesh';
 import { getEAR, getMAR, getHeadPose, clamp } from '@/lib/math-utils';
 import {
   YawnDetector, PostureAnalyzer, PostureDebugInfo, SignalSmoother,
-  PostureState, LateralState, MovementState,
+  PostureState, TurnState, TiltState, MovementState,
 } from '@/lib/detectors';
 import { OperatingMode, getModeConfig } from '@/lib/mode-config';
 import { monitoringController } from '@/lib/monitoring-controller';
 
-export type { OperatingMode, PostureState, LateralState, MovementState };
+export type { OperatingMode, PostureState, TurnState, TiltState, MovementState };
 
 export interface FatigueMetrics {
   score: number;
@@ -18,26 +18,42 @@ export interface FatigueMetrics {
   yawnCount: number;
   headNodCount: number;
   reason: string;
-  // ── Head analysis (three separate states) ──────────────────────────────
-  postureState: PostureState;    // pitch-based: stable / slight_droop / sustained_droop
-  lateralState: LateralState;   // yaw-based: centered / turned_left / turned_right / …
-  movementState: MovementState; // event: none / nodding / side_to_side
+  // ── Head analysis — four independent states ─────────────────────────────
+  postureState:  PostureState;   // pitch  → stable / slight_droop / sustained_droop
+  turnState:     TurnState;      // yaw    → forward / turned_left / turned_right / sustained_*
+  tiltState:     TiltState;      // roll   → neutral / tilted_left / tilted_right / sustained_*
+  movementState: MovementState;  // event  → none / nodding / side_to_side
   postureDeviation: number;
   headPitch: number;
-  headYaw: number;
+  headYaw:   number;
+  headRoll:  number;
+  calibrating: boolean;
   debug: {
     yawnState: string;
     yawnDuration: number;
     yawnPeak: number;
     smoothedEAR: number;
     smoothedMAR: number;
+    // Raw
+    rawPitch: number;
+    rawYaw:   number;
+    rawRoll:  number;
+    // Smoothed
+    pitch: number;
+    yaw:   number;
+    roll:  number;
+    // Baselines
     baselinePitch: number;
-    baselineYaw: number;
+    baselineYaw:   number;
+    baselineRoll:  number;
+    // Deviations
     pitchDev: number;
-    yawDev: number;
-    nodCount: number;
+    yawDev:   number;
+    rollDev:  number;
+    // Nod / STS
+    nodCount:     number;
     nodStateName: string;
-    stsCount: number;
+    stsCount:     number;
   };
 }
 
@@ -56,22 +72,29 @@ function defaultMetrics(): FatigueMetrics {
   return {
     score: 0, level: 'focused', blinkRate: 0, perclos: 0,
     yawnCount: 0, headNodCount: 0, reason: 'Monitoring baseline...',
-    postureState: 'stable', lateralState: 'centered', movementState: 'none',
-    postureDeviation: 0, headPitch: 0, headYaw: 0,
+    postureState: 'stable', turnState: 'forward', tiltState: 'neutral',
+    movementState: 'none', postureDeviation: 0,
+    headPitch: 0, headYaw: 0, headRoll: 0, calibrating: true,
     debug: {
       yawnState: 'closed', yawnDuration: 0, yawnPeak: 0,
       smoothedEAR: 0.3, smoothedMAR: 0,
-      baselinePitch: 0, baselineYaw: 0,
-      pitchDev: 0, yawDev: 0,
+      rawPitch: 0, rawYaw: 0, rawRoll: 0,
+      pitch: 0, yaw: 0, roll: 0,
+      baselinePitch: 0, baselineYaw: 0, baselineRoll: 0,
+      pitchDev: 0, yawDev: 0, rollDev: 0,
       nodCount: 0, nodStateName: 'idle', stsCount: 0,
     },
   };
 }
 
 const DEFAULT_POSTURE_SNAP: PostureDebugInfo = {
-  postureState: 'stable', lateralState: 'centered', movementState: 'none',
-  pitch: 0, yaw: 0, baselinePitch: 0, baselineYaw: 0,
-  pitchDev: 0, yawDev: 0, nodCount: 0, stsCount: 0, nodStateName: 'idle',
+  postureState: 'stable', turnState: 'forward', tiltState: 'neutral',
+  movementState: 'none', calibrating: true, calibProgress: 0,
+  rawPitch: 0, rawYaw: 0, rawRoll: 0,
+  pitch: 0, yaw: 0, roll: 0,
+  baselinePitch: 0, baselineYaw: 0, baselineRoll: 0,
+  pitchDev: 0, yawDev: 0, rollDev: 0,
+  nodCount: 0, stsCount: 0, nodStateName: 'idle',
 };
 
 export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
@@ -153,7 +176,7 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
       const cfg    = getModeConfig(mode);
       const rawEAR = (getEAR(lm, LEFT_EYE) + getEAR(lm, RIGHT_EYE)) / 2;
       const rawMAR = getMAR(lm, MOUTH);
-      const { pitch, yaw } = getHeadPose(lm);
+      const { pitch, yaw, roll } = getHeadPose(lm);
 
       const { smoothedEAR, smoothedMAR } = smoother.current.update(rawEAR, rawMAR);
 
@@ -178,7 +201,7 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
       if (yawnFired) yawnTimestampsRef.current.push(now);
 
       // Head analysis (runs every frame for smooth temporal detection)
-      postureSnap.current = postureDet.current.update(pitch, yaw, now);
+      postureSnap.current = postureDet.current.update(pitch, yaw, roll, now);
 
       setState(prev => ({ ...prev, faceDetected: true }));
     } else {
@@ -206,9 +229,13 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
           progress > 0.65 ? 'sustained_droop' :
           progress > 0.35 ? 'slight_droop' : 'stable';
 
-        const lateralState: LateralState =
+        const turnState: TurnState =
           progress > 0.7 ? 'sustained_right' :
-          progress > 0.5 ? 'turned_right' : 'centered';
+          progress > 0.5 ? 'turned_right' : 'forward';
+
+        const tiltState: TiltState =
+          progress > 0.8 ? 'sustained_right_tilt' :
+          progress > 0.6 ? 'tilted_right' : 'neutral';
 
         const movementState: MovementState =
           nodCount >= 2 ? 'nodding' :
@@ -226,20 +253,23 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
           faceDetected: true,
           metrics: {
             score, level, reason,
-            postureState, lateralState, movementState,
+            postureState, turnState, tiltState, movementState,
             perclos: Math.round(Math.pow(progress, 0.75) * 55),
             blinkRate: Math.round(15 - progress * 11),
             yawnCount, headNodCount: nodCount,
             postureDeviation: progress * 0.2,
             headPitch: 0.4 + progress * 0.15,
-            headYaw: demoYaw,
+            headYaw: demoYaw, headRoll: 0,
+            calibrating: false,
             debug: {
               yawnState: yawnCount > 0 ? 'confirmed' : 'closed',
               yawnDuration: 0, yawnPeak: yawnCount > 0 ? 0.72 : 0,
               smoothedEAR: 0.3 - Math.pow(progress, 0.75) * 0.13,
               smoothedMAR: yawnCount > 0 ? 0.55 : 0,
-              baselinePitch: 0.4, baselineYaw: 0,
-              pitchDev: progress * 0.18, yawDev: demoYaw,
+              rawPitch: 0, rawYaw: 0, rawRoll: 0,
+              pitch: 0.4 + progress * 0.15, yaw: demoYaw, roll: 0,
+              baselinePitch: 0.4, baselineYaw: 0, baselineRoll: 0,
+              pitchDev: progress * 0.18, yawDev: demoYaw, rollDev: 0,
               nodCount, nodStateName: nodCount >= 2 ? 'cooldown' : 'idle',
               stsCount: progress > 0.55 && progress < 0.65 ? 1 : 0,
             },
@@ -290,15 +320,19 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
       } else if (yawnCount >= cfg.yawnWarn) {
         scoreAcc += 12; reason = cfg.reasons.yawnWarn;
       }
-      // Posture contributes based on severity (not nodding — that's movementState)
+      // Posture contributes based on severity
       if (ps.postureState === 'sustained_droop') {
         scoreAcc += 15; reason = cfg.reasons.droopSustained;
       } else if (ps.postureState === 'slight_droop') {
         scoreAcc += 5; if (scoreAcc === 5) reason = cfg.reasons.droopSlight;
       }
-      // Nodding (from movementState, not postureState)
+      // Nodding
       if (ps.movementState === 'nodding') {
         scoreAcc += 20; reason = cfg.reasons.nod;
+      }
+      // Sustained tilt also contributes slightly
+      if (ps.tiltState === 'sustained_left_tilt' || ps.tiltState === 'sustained_right_tilt') {
+        scoreAcc += 5;
       }
       if (blinkRate > 0 && (blinkRate < 5 || blinkRate > 30)) {
         scoreAcc += 10; if (scoreAcc === 10) reason = cfg.reasons.blinkAbnormal;
@@ -320,21 +354,32 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
           perclos: Math.round(perclos), blinkRate,
           yawnCount, headNodCount: ps.nodCount, reason,
           postureState:   ps.postureState,
-          lateralState:   ps.lateralState,
+          turnState:      ps.turnState,
+          tiltState:      ps.tiltState,
           movementState:  ps.movementState,
           postureDeviation: Math.abs(ps.pitchDev),
           headPitch: ps.pitch,
           headYaw:   ps.yaw,
+          headRoll:  ps.roll,
+          calibrating: ps.calibrating,
           debug: {
             yawnState:    yawnDebug.state,
             yawnDuration: yawnDebug.duration,
             yawnPeak:     yawnDebug.peak,
             smoothedEAR:  smoother.current.getEAR(),
             smoothedMAR:  smoother.current.getMAR(),
+            rawPitch: ps.rawPitch,
+            rawYaw:   ps.rawYaw,
+            rawRoll:  ps.rawRoll,
+            pitch:    ps.pitch,
+            yaw:      ps.yaw,
+            roll:     ps.roll,
             baselinePitch: ps.baselinePitch,
             baselineYaw:   ps.baselineYaw,
+            baselineRoll:  ps.baselineRoll,
             pitchDev:      ps.pitchDev,
             yawDev:        ps.yawDev,
+            rollDev:       ps.rollDev,
             nodCount:      ps.nodCount,
             nodStateName:  ps.nodStateName,
             stsCount:      ps.stsCount,

@@ -4,44 +4,34 @@ import { getModeConfig } from '@/lib/mode-config';
 import { Card } from '@/components/ui/card';
 import { Eye, Clock, Activity, PersonStanding } from 'lucide-react';
 import { motion } from 'framer-motion';
-import type { PostureState, LateralState, MovementState } from '@/hooks/use-fatigue-engine';
+import type { PostureState, TurnState, TiltState, MovementState } from '@/hooks/use-fatigue-engine';
 
-function postureLabel(state: PostureState): string {
-  switch (state) {
+function postureLabel(s: PostureState) {
+  switch (s) {
     case 'slight_droop':    return 'Slight Droop';
     case 'sustained_droop': return 'Forward Droop';
-    default:                return 'Stable';
+    default:                return 'Stable Posture';
   }
 }
-
-function lateralLabel(state: LateralState): string {
-  switch (state) {
-    case 'turned_left':     return 'Turned Left';
-    case 'turned_right':    return 'Turned Right';
-    case 'sustained_left':  return 'Left Deviation';
-    case 'sustained_right': return 'Right Deviation';
-    default:                return 'Centered';
-  }
-}
-
-function movementLabel(state: MovementState): string {
-  switch (state) {
-    case 'nodding':     return 'Nodding';
-    case 'side_to_side': return 'Side-to-Side';
-    default:            return '';
-  }
-}
-
-function postureColor(state: PostureState): string {
-  switch (state) {
+function postureColor(s: PostureState) {
+  switch (s) {
     case 'sustained_droop': return 'text-destructive';
     case 'slight_droop':    return 'text-amber-400';
     default:                return 'text-foreground';
   }
 }
 
-function lateralColor(state: LateralState): string {
-  switch (state) {
+function turnLabel(s: TurnState) {
+  switch (s) {
+    case 'turned_left':    return 'Turned Left';
+    case 'turned_right':   return 'Turned Right';
+    case 'sustained_left': return 'Sustained Left Turn';
+    case 'sustained_right':return 'Sustained Right Turn';
+    default:               return 'Facing Forward';
+  }
+}
+function turnColor(s: TurnState) {
+  switch (s) {
     case 'sustained_left':
     case 'sustained_right': return 'text-orange-400';
     case 'turned_left':
@@ -50,8 +40,34 @@ function lateralColor(state: LateralState): string {
   }
 }
 
-function movementColor(state: MovementState): string {
-  switch (state) {
+function tiltLabel(s: TiltState) {
+  switch (s) {
+    case 'tilted_left':          return 'Tilted Left';
+    case 'tilted_right':         return 'Tilted Right';
+    case 'sustained_left_tilt':  return 'Sustained Left Tilt';
+    case 'sustained_right_tilt': return 'Sustained Right Tilt';
+    default:                     return 'Neutral Tilt';
+  }
+}
+function tiltColor(s: TiltState) {
+  switch (s) {
+    case 'sustained_left_tilt':
+    case 'sustained_right_tilt': return 'text-orange-400';
+    case 'tilted_left':
+    case 'tilted_right':         return 'text-yellow-400';
+    default:                     return 'text-muted-foreground/70';
+  }
+}
+
+function movementLabel(s: MovementState) {
+  switch (s) {
+    case 'nodding':      return 'Nodding';
+    case 'side_to_side': return 'Side-to-Side';
+    default:             return '';
+  }
+}
+function movementColor(s: MovementState) {
+  switch (s) {
     case 'nodding':      return 'text-destructive';
     case 'side_to_side': return 'text-amber-400';
     default:             return '';
@@ -63,9 +79,15 @@ export function MetricsCards() {
   const cfg = getModeConfig(mode);
 
   const posLabel  = postureLabel(metrics.postureState);
-  const latLabel  = lateralLabel(metrics.lateralState);
-  const movLabel  = movementLabel(metrics.movementState);
-  const headHighlight = metrics.postureState !== 'stable' || metrics.movementState !== 'none';
+  const turnLbl   = turnLabel(metrics.turnState);
+  const tiltLbl   = tiltLabel(metrics.tiltState);
+  const movLbl    = movementLabel(metrics.movementState);
+
+  const headHighlight =
+    metrics.postureState !== 'stable' ||
+    metrics.turnState    !== 'forward' ||
+    metrics.tiltState    !== 'neutral' ||
+    metrics.movementState !== 'none';
 
   const cards = [
     {
@@ -97,26 +119,33 @@ export function MetricsCards() {
     },
     {
       title: 'Head Analysis',
-      value: posLabel,
+      value: metrics.calibrating ? 'Calibrating…' : posLabel,
       unit: metrics.headNodCount > 0 ? `${metrics.headNodCount} nods` : 'posture',
       icon: <PersonStanding className="w-4 h-4 text-indigo-500" />,
       highlight: headHighlight,
       description: null,
-      // Multi-row content for the three sub-states
-      content: (
+      content: metrics.calibrating ? (
+        <p className="text-[11px] text-muted-foreground/60 mt-2">
+          Establishing neutral baseline — hold still for a moment…
+        </p>
+      ) : (
         <div className="mt-2 space-y-1 text-[11px] border-t border-white/5 pt-2">
           <div className="flex justify-between">
             <span className="text-muted-foreground/70">Posture</span>
             <span className={postureColor(metrics.postureState)}>{posLabel}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-muted-foreground/70">Lateral</span>
-            <span className={lateralColor(metrics.lateralState)}>{latLabel}</span>
+            <span className="text-muted-foreground/70">Turn</span>
+            <span className={turnColor(metrics.turnState)}>{turnLbl}</span>
           </div>
-          {movLabel && (
+          <div className="flex justify-between">
+            <span className="text-muted-foreground/70">Tilt</span>
+            <span className={tiltColor(metrics.tiltState)}>{tiltLbl}</span>
+          </div>
+          {movLbl && (
             <div className="flex justify-between">
               <span className="text-muted-foreground/70">Movement</span>
-              <span className={movementColor(metrics.movementState)}>{movLabel}</span>
+              <span className={movementColor(metrics.movementState)}>{movLbl}</span>
             </div>
           )}
         </div>
@@ -142,7 +171,7 @@ export function MetricsCards() {
             </div>
             <div>
               <div className="flex items-baseline gap-1.5">
-                <span className={`text-2xl font-bold font-display ${c.highlight ? 'text-destructive' : ''} ${c.title === 'Head Analysis' ? postureColor(metrics.postureState) : ''}`}>
+                <span className={`text-2xl font-bold font-display ${c.highlight ? 'text-destructive' : ''} ${c.title === 'Head Analysis' && !metrics.calibrating ? postureColor(metrics.postureState) : ''}`}>
                   {c.value}
                 </span>
                 <span className="text-xs text-muted-foreground uppercase">{c.unit}</span>

@@ -10,46 +10,78 @@ export function DebugPanel() {
   } = useFatigue();
   const d = metrics.debug;
 
-  const rows: [string, string | number][] = [
+  type Row = [string, string | number];
+  const rows: Row[] = [
     ['Mode',             mode],
-    ['Monitoring state', monitoringStatus.state],
+    ['Monitoring',       monitoringStatus.state],
     ['Tab visible',      isTabVisible ? 'yes' : 'no'],
     ['Face detected',    faceDetected ? 'yes' : 'no'],
+    ['Calibrating',      metrics.calibrating ? 'yes — hold still' : 'no'],
+
     ['─── Eye ──────────────', ''],
     ['Smoothed EAR',     d.smoothedEAR.toFixed(3)],
     ['PERCLOS',          `${metrics.perclos}%`],
     ['Blink rate',       `${metrics.blinkRate} bpm`],
+
     ['─── Yawn ─────────────', ''],
     ['Yawn state',       d.yawnState],
-    ['Mouth open (ms)',  d.yawnDuration],
     ['Peak MAR',         d.yawnPeak.toFixed(3)],
     ['Smoothed MAR',     d.smoothedMAR.toFixed(3)],
     ['Confirmed yawns',  metrics.yawnCount],
-    ['─── Posture ──────────', ''],
-    ['Posture state',    metrics.postureState],
-    ['Pitch (smooth)',   metrics.headPitch.toFixed(3)],
-    ['Baseline pitch',   d.baselinePitch.toFixed(3)],
-    ['Pitch deviation',  d.pitchDev.toFixed(3)],
-    ['─── Lateral ──────────', ''],
-    ['Lateral state',    metrics.lateralState],
-    ['Yaw (smooth)',     metrics.headYaw.toFixed(3)],
-    ['Baseline yaw',     d.baselineYaw.toFixed(3)],
-    ['Yaw deviation',    d.yawDev.toFixed(3)],
-    ['─── Movement ─────────', ''],
-    ['Movement state',   metrics.movementState],
-    ['Nod state',        d.nodStateName],
-    ['Nods (60 s)',      d.nodCount],
+
+    ['─── Raw signals ───────', ''],
+    ['Raw pitch',        d.rawPitch.toFixed(4)],
+    ['Raw yaw',          d.rawYaw.toFixed(4)],
+    ['Raw roll',         d.rawRoll.toFixed(4)],
+
+    ['─── Smoothed ──────────', ''],
+    ['Pitch',            d.pitch.toFixed(4)],
+    ['Yaw',              d.yaw.toFixed(4)],
+    ['Roll',             d.roll.toFixed(4)],
+
+    ['─── Baselines ─────────', ''],
+    ['Baseline pitch',   d.baselinePitch.toFixed(4)],
+    ['Baseline yaw',     d.baselineYaw.toFixed(4)],
+    ['Baseline roll',    d.baselineRoll.toFixed(4)],
+
+    ['─── Deviations ────────', ''],
+    ['Pitch dev',        d.pitchDev.toFixed(4)],
+    ['Yaw dev',          d.yawDev.toFixed(4)],
+    ['Roll dev',         d.rollDev.toFixed(4)],
+
+    ['─── States ────────────', ''],
+    ['Posture',          metrics.postureState],
+    ['Turn',             metrics.turnState],
+    ['Tilt',             metrics.tiltState],
+    ['Movement',         metrics.movementState],
+    ['Nod FSM',          d.nodStateName],
+    ['Nods (60 s)',       d.nodCount],
     ['S2S events',       d.stsCount],
+
     ['─── Score ────────────', ''],
     ['Score',            metrics.score],
     ['Level',            metrics.level],
     ['Reason',           metrics.reason],
+
     ['─── Notifications ────', ''],
     ['Permission',       notifPermission],
     ['Last sent',        lastNotifTime > 0 ? new Date(lastNotifTime).toLocaleTimeString() : 'never'],
+
     ['─── Reminders ────────', ''],
-    ['Active reminder',  activeReminder?.id ?? 'none'],
+    ['Active',           activeReminder?.id ?? 'none'],
   ];
+
+  const stateVal = (key: string, val: string | number) => {
+    if (key === 'Yawn state' && val !== 'closed') return 'text-amber-400';
+    if (key === 'Movement' && val !== 'none') return 'text-rose-400';
+    if (key === 'Posture' && val !== 'stable') return 'text-amber-400';
+    if (key === 'Turn' && val !== 'forward') return 'text-yellow-400';
+    if (key === 'Tilt' && val !== 'neutral') return 'text-yellow-400';
+    if (key === 'Nod FSM' && val !== 'idle') return 'text-orange-400';
+    if (key === 'Calibrating' && String(val).startsWith('yes')) return 'text-cyan-400';
+    if (key === 'Active' && val !== 'none') return 'text-cyan-400';
+    return 'text-foreground/80';
+  };
 
   return (
     <Card className="p-4 glass-panel border-indigo-500/20">
@@ -58,28 +90,16 @@ export function DebugPanel() {
         <span className="text-sm font-semibold text-indigo-300">Debug Panel</span>
         <span className="ml-auto text-[10px] text-muted-foreground bg-indigo-500/10 px-2 py-0.5 rounded-full">DEV ONLY</span>
       </div>
-      <div className="font-mono text-[11px] space-y-0.5 max-h-96 overflow-y-auto pr-1">
+      <div className="font-mono text-[11px] space-y-0.5 max-h-[520px] overflow-y-auto pr-1">
         {rows.map(([k, v], i) =>
           String(k).startsWith('─') ? (
             <div key={i} className="text-indigo-500/50 pt-1">{k}</div>
           ) : (
             <div key={i} className="flex justify-between gap-3">
-              <span className="text-muted-foreground/70">{k}</span>
-              <span className={`text-right truncate max-w-[160px] ${
-                k === 'Yawn state' && v !== 'closed' && v !== 'cooldown'
-                  ? 'text-amber-400'
-                  : k === 'Movement state' && v !== 'none'
-                  ? 'text-rose-400'
-                  : k === 'Posture state' && v !== 'stable'
-                  ? 'text-amber-400'
-                  : k === 'Lateral state' && v !== 'centered'
-                  ? 'text-yellow-400'
-                  : k === 'Nod state' && v !== 'idle'
-                  ? 'text-orange-400'
-                  : k === 'Active reminder' && v !== 'none'
-                  ? 'text-cyan-400'
-                  : 'text-foreground/80'
-              }`}>{String(v)}</span>
+              <span className="text-muted-foreground/70 shrink-0">{k}</span>
+              <span className={`text-right truncate max-w-[180px] ${stateVal(k as string, v)}`}>
+                {String(v)}
+              </span>
             </div>
           )
         )}

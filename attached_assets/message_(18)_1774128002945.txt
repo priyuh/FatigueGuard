@@ -1,0 +1,193 @@
+Fix the head analysis system so it correctly distinguishes head TURN from head TILT.
+
+Current problem:
+- the app is saying lateral right deviation even when I am looking straight
+- it detects left/right turning somewhat, but not actual sideways head tilt
+- I want it to detect head tilt like leaning my head toward my shoulder, like in a portrait where the head is diagonally tilted
+- right now it is confusing yaw with tilt
+
+Important clarification:
+- yaw = turning head left/right
+- pitch = looking up/down
+- roll = tilting head toward left or right shoulder
+
+I need proper ROLL detection added and shown in the UI.
+
+Goals:
+1. keep existing pitch/yaw detection if useful
+2. add accurate roll detection
+3. recalibrate baseline correctly so looking straight is treated as neutral
+4. stop labeling neutral posture as right deviation
+5. show separate states for:
+   - head turn
+   - head tilt
+   - downward posture
+   - nodding
+
+Do not touch unrelated systems in this pass.
+
+-----------------------------------
+1. ADD TRUE ROLL / HEAD TILT DETECTION
+-----------------------------------
+
+Implement head tilt detection using facial landmarks appropriate for roll.
+
+Use landmarks such as:
+- left eye corner
+- right eye corner
+- possibly mouth corners or nose as supporting points
+
+Compute roll angle from the slope of the eye line:
+- if one eye is lower than the other, that indicates head tilt
+- use atan2 on the eye corner positions to estimate roll angle
+
+This should detect:
+- Neutral Tilt
+- Tilted Left
+- Tilted Right
+- Sustained Left Tilt
+- Sustained Right Tilt
+
+This is different from yaw and must be treated separately.
+
+-----------------------------------
+2. FIX BASELINE CALIBRATION
+-----------------------------------
+
+Right now neutral posture is being mislabeled.
+
+Add or fix a calibration step:
+- during the first 5–10 seconds, estimate baseline pitch, baseline yaw, and baseline roll
+- treat the user’s natural straight-ahead pose as neutral
+- later movement should be measured relative to baseline, not raw angles alone
+
+If the user is centered and looking normally at the camera:
+- yaw deviation should be near zero
+- roll deviation should be near zero
+- the app should not say right deviation by default
+
+-----------------------------------
+3. SEPARATE TURN VS TILT IN THE UI
+-----------------------------------
+
+Create separate display states:
+
+A. Turn / orientation state (based on yaw)
+- Facing Forward
+- Turned Left
+- Turned Right
+- Sustained Left Turn
+- Sustained Right Turn
+
+B. Tilt state (based on roll)
+- Neutral Tilt
+- Tilted Left
+- Tilted Right
+- Sustained Left Tilt
+- Sustained Right Tilt
+
+C. Vertical posture state (based on pitch)
+- Stable Posture
+- Slight Forward Droop
+- Sustained Downward Tilt
+
+D. Movement event state
+- No Major Movement
+- Nodding
+- Side-to-Side Turn
+- Tilt Adjustment
+
+Do not collapse tilt into turn or vice versa.
+
+-----------------------------------
+4. FIX LATERAL MISLABELING
+-----------------------------------
+
+The current “lateral right deviation” logic is wrong.
+
+Update the logic so:
+- yaw only describes turning left/right
+- roll only describes tilting toward shoulder
+- neutral position is not mislabeled
+- thresholds use smoothed values and baseline-relative deviations
+- sustained states require duration, not one noisy frame
+
+-----------------------------------
+5. SMOOTHING
+-----------------------------------
+
+Apply smoothing to:
+- yaw
+- pitch
+- roll
+
+Use EMA or rolling average to reduce jitter.
+
+Avoid rapid state flickering.
+
+-----------------------------------
+6. DEBUG PANEL
+-----------------------------------
+
+Update the debug panel to show:
+- raw pitch
+- raw yaw
+- raw roll
+- smoothed pitch
+- smoothed yaw
+- smoothed roll
+- baseline pitch
+- baseline yaw
+- baseline roll
+- pitch deviation
+- yaw deviation
+- roll deviation
+- turn state
+- tilt state
+- posture state
+- movement event state
+
+This must update live.
+
+-----------------------------------
+7. ACCEPTANCE TESTS
+-----------------------------------
+
+After implementing, verify these tests:
+
+Test A: neutral face straight at camera
+- turn state = Facing Forward
+- tilt state = Neutral Tilt
+- posture state = Stable Posture
+- no false right deviation
+
+Test B: turn head left
+- turn state = Turned Left
+- tilt state should remain Neutral Tilt unless actually tilted
+
+Test C: turn head right
+- turn state = Turned Right
+- tilt state should remain Neutral Tilt unless actually tilted
+
+Test D: tilt head left toward left shoulder
+- tilt state = Tilted Left
+- not just Turned Left
+
+Test E: tilt head right toward right shoulder
+- tilt state = Tilted Right
+- not just Turned Right
+
+Test F: look down
+- posture state changes to droop/downward tilt
+- should not be mislabeled as turn or tilt
+
+-----------------------------------
+8. OUTPUT
+-----------------------------------
+
+After changes, summarize:
+- how roll is computed
+- how tilt differs from turn
+- what was wrong before
+- what thresholds are used
+- how to manually test tilt vs turn

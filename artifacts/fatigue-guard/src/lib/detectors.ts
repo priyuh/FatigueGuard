@@ -1,8 +1,8 @@
 import { ema } from './math-utils';
 
-// ---------------------------------------------------------------------------
-// Yawn Detector — state machine with temporal constraints (unchanged)
-// ---------------------------------------------------------------------------
+// ─────────────────────────────────────────────────────────────────────────────
+// Yawn Detector — unchanged state machine
+// ─────────────────────────────────────────────────────────────────────────────
 
 export type YawnState = 'closed' | 'candidate' | 'confirmed' | 'cooldown';
 
@@ -96,191 +96,303 @@ export class YawnDetector {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Head Analyzer — three separate, independent state machines
+// ─────────────────────────────────────────────────────────────────────────────
+// Head Pose Analyzer
 //
-// Coordinate conventions (raw webcam, non-mirrored MediaPipe feed):
-//   pitch: increases as head droops forward / chin lowers
-//   yaw:   negative = person's own LEFT turn, positive = person's own RIGHT turn
-//          (because when turning left, nose moves to camera-right = higher x)
+// Four independent state machines:
+//   A. Posture  — pitch deviation → stable / slight_droop / sustained_droop
+//   B. Turn     — yaw deviation   → forward / turned_left / turned_right / sustained_*
+//   C. Tilt     — roll deviation  → neutral / tilted_left / tilted_right / sustained_*
+//   D. Movement — event counters  → none / nodding / side_to_side
 //
-// Wait — actually:
-//   leftCheek [234] = image left (lower x) in non-mirrored frame
-//   rightCheek [454] = image right (higher x)
-//   yaw = (rightHalf - leftHalf) / faceWidth
-//   turning person-LEFT → nose moves to image-right → leftHalf↑ rightHalf↓ → yaw↓ (negative)
-//   turning person-RIGHT → nose moves to image-left → leftHalf↓ rightHalf↑ → yaw↑ (positive)
-//   So: yawOffset < 0 = turned LEFT, yawOffset > 0 = turned RIGHT
-// ---------------------------------------------------------------------------
+// Sign conventions (raw MediaPipe feed, front-facing non-mirrored webcam):
+//   pitch  > 0 → head drooping forward (nose moves toward chin)
+//   yaw    > 0 → nose right of face-centre in raw image = person turned LEFT
+//   roll   > 0 → right eye lower than left eye = person tilting RIGHT shoulder
+//
+// After baseline subtraction the DEVIATION carries the same sign.
+// Classifier labels use person-perspective terminology:
+//   yawDev > 0  → "Turned Left"    (nose toward image-right = person's left)
+//   yawDev < 0  → "Turned Right"
+//   rollDev > 0 → "Tilted Right"   (right shoulder toward right ear)
+//   rollDev < 0 → "Tilted Left"
+// ─────────────────────────────────────────────────────────────────────────────
 
 export type PostureState  = 'stable' | 'slight_droop' | 'sustained_droop';
-export type LateralState  = 'centered' | 'turned_left' | 'turned_right' | 'sustained_left' | 'sustained_right';
+
+// Yaw-based (left/right head turn, not tilt)
+export type TurnState =
+  | 'forward'
+  | 'turned_left'  | 'turned_right'
+  | 'sustained_left' | 'sustained_right';
+
+// Roll-based (head tilt toward shoulder — distinct from turn)
+export type TiltState =
+  | 'neutral'
+  | 'tilted_left'  | 'tilted_right'
+  | 'sustained_left_tilt' | 'sustained_right_tilt';
+
 export type MovementState = 'none' | 'nodding' | 'side_to_side';
 
-type NodState = 'idle' | 'descending' | 'ascending' | 'cooldown';
-type StsPhase = 'none' | 'left_held' | 'right_held';
+type NodFSMState = 'idle' | 'descending' | 'ascending' | 'cooldown';
+type StsPhase    = 'none' | 'left_held'  | 'right_held';
 
 export interface PostureDebugInfo {
-  postureState: PostureState;
-  lateralState: LateralState;
+  // States
+  postureState:  PostureState;
+  turnState:     TurnState;
+  tiltState:     TiltState;
   movementState: MovementState;
+
+  // Calibration
+  calibrating:   boolean;
+  calibProgress: number;   // 0 → 1
+
+  // Raw (current frame, pre-smoothing)
+  rawPitch: number;
+  rawYaw:   number;
+  rawRoll:  number;
+
+  // Smoothed
   pitch: number;
-  yaw: number;
+  yaw:   number;
+  roll:  number;
+
+  // Baselines
   baselinePitch: number;
-  baselineYaw: number;
+  baselineYaw:   number;
+  baselineRoll:  number;
+
+  // Deviations (smoothed − baseline)
   pitchDev: number;
-  yawDev: number;
-  nodCount: number;
-  stsCount: number;
-  nodStateName: NodState;
+  yawDev:   number;
+  rollDev:  number;
+
+  // Nod / STS counters
+  nodCount:     number;
+  stsCount:     number;
+  nodStateName: NodFSMState;
 }
 
 export class PostureAnalyzer {
-  // ── Signal smoothing ──────────────────────────────────────────────────────
+
+  // ── Calibration ────────────────────────────────────────────────────────────
+  private calibPitchBuf: number[] = [];
+  private calibYawBuf:   number[] = [];
+  private calibRollBuf:  number[] = [];
+  private readonly CALIB_FRAMES = 90;   // ≈3 s at 30fps
+  private calibrated = false;
+
+  // Baselines (set after calibration, then slow-drift)
+  private baselinePitch = 0;
+  private baselineYaw   = 0;
+  private baselineRoll  = 0;
+
+  // ── Signal smoothing ───────────────────────────────────────────────────────
   private smoothedPitch = 0;
   private smoothedYaw   = 0;
+  private smoothedRoll  = 0;
   private prevSmoothedPitch = 0;
 
+  private rawPitch = 0;
+  private rawYaw   = 0;
+  private rawRoll  = 0;
+
   private readonly SMOOTH_ALPHA   = 0.15;
-  private readonly BASELINE_ALPHA = 0.002;
+  private readonly BASELINE_ALPHA = 0.001;  // very slow post-calibration drift
 
-  // ── Baseline calibration ──────────────────────────────────────────────────
-  private baselinePitch: number | null = null;
-  private baselineYaw:   number | null = null;
-
-  // ── A. Pitch droop state machine ──────────────────────────────────────────
-  // Requires sustained deviation before transitioning; hysteresis prevents flicker.
+  // ── A. Posture (pitch) ─────────────────────────────────────────────────────
   private droopStartTime: number | null = null;
   private currentPosture: PostureState = 'stable';
 
   private readonly SLIGHT_DROOP_THR            = 0.06;
   private readonly SUSTAINED_DROOP_THR         = 0.12;
-  private readonly SLIGHT_DROOP_DURATION_MS    = 1500; // 1.5 s → slight_droop
-  private readonly SUSTAINED_DROOP_DURATION_MS = 4000; // 4 s → sustained_droop
-  // Hysteresis: must fall below this to clear droop (avoids flickering at edge)
-  private readonly DROOP_CLEAR_THR = 0.03;
+  private readonly SLIGHT_DROOP_DURATION_MS    = 1500;
+  private readonly SUSTAINED_DROOP_DURATION_MS = 4000;
+  private readonly DROOP_CLEAR_THR             = 0.03;
 
-  // ── B. Nod detector ───────────────────────────────────────────────────────
-  // A real nod = pitch INCREASES (head forward/down) then quickly DECREASES back up.
-  // Key fix vs old code: three gates —
-  //   1. Minimum descent amplitude (filters micro-movements)
-  //   2. Minimum recovery velocity (head must come back up quickly)
-  //   3. Short recovery time window (distinguishes nod from deliberate head-raise after droop)
-  private nodState: NodState = 'idle';
+  // ── B. Turn (yaw) ─────────────────────────────────────────────────────────
+  // yawDev > 0 = person turned LEFT; yawDev < 0 = person turned RIGHT
+  private turnStartTime:   number | null = null;
+  private lastTurnSide:    'left' | 'right' | null = null;
+  private currentTurn: TurnState = 'forward';
+
+  private readonly TURN_THR           = 0.05;   // yawDev to register a turn
+  private readonly TURN_SUSTAINED_THR = 0.10;   // yawDev for sustained label
+  private readonly TURN_SUSTAINED_MS  = 2500;
+  private readonly TURN_GRACE_MS      = 200;
+  private readonly TURN_CLEAR_THR     = 0.025;
+
+  // ── C. Tilt (roll) ────────────────────────────────────────────────────────
+  // rollDev > 0 = tilted RIGHT shoulder; rollDev < 0 = tilted LEFT shoulder
+  private tiltStartTime:   number | null = null;
+  private lastTiltDir:     'left' | 'right' | null = null;
+  private currentTilt: TiltState = 'neutral';
+
+  private readonly TILT_THR           = 0.08;   // rollDev to register a tilt
+  private readonly TILT_SUSTAINED_THR = 0.16;   // rollDev for sustained label
+  private readonly TILT_SUSTAINED_MS  = 2500;
+  private readonly TILT_GRACE_MS      = 200;
+  private readonly TILT_CLEAR_THR     = 0.035;
+
+  // ── D-1. Nod detection (pitch) ────────────────────────────────────────────
+  private nodFSM: NodFSMState = 'idle';
   private nodStartPitch  = 0;
   private nodPeakPitch   = 0;
-  private nodStateStart  = 0;   // when descending started
-  private nodAscStart    = 0;   // when ascending started (separate timer)
+  private nodDescentStart = 0;
+  private nodAscStart    = 0;
   private nodTimestamps: number[] = [];
 
-  // Descent thresholds
-  private readonly NOD_MIN_VELOCITY    = 0.002;  // pitch delta/frame to start tracking
-  private readonly NOD_MIN_AMPLITUDE   = 0.050;  // total downward travel required
-  // Ascent thresholds (key fixes)
-  private readonly NOD_MIN_RECOVERY    = 0.035;  // upward recovery from peak
-  private readonly NOD_RECOVERY_MAX_MS = 1200;   // recovery must complete within 1.2 s ← new gate
-  private readonly NOD_DESCENT_MAX_MS  = 3000;   // total descent phase timeout
+  private readonly NOD_MIN_VELOCITY    = 0.002;
+  private readonly NOD_MIN_AMPLITUDE   = 0.050;
+  private readonly NOD_MIN_RECOVERY    = 0.035;
+  private readonly NOD_RECOVERY_MAX_MS = 1200;
+  private readonly NOD_DESCENT_MAX_MS  = 3000;
   private readonly NOD_COOLDOWN_MS     = 2000;
-  // Display window: show 'nodding' only while nods are recent
-  private readonly NOD_DISPLAY_MS  = 8000;   // show 'nodding' for 8 s after last nod ← was 60 s
-  private readonly NOD_SCORE_MS    = 60_000; // fatigue scoring uses 60 s window
+  private readonly NOD_DISPLAY_MS      = 8000;
+  private readonly NOD_SCORE_MS        = 60_000;
 
-  // ── C. Lateral (yaw) state machine ───────────────────────────────────────
-  private latStartTime: number | null = null;
-  private currentLateral: LateralState = 'centered';
-  private lastNonCenterSide: 'left' | 'right' | null = null;
-
-  private readonly LAT_SLIGHT_THR           = 0.05;  // was 0.07 — more sensitive
-  private readonly LAT_SUSTAINED_THR        = 0.10;  // was 0.13
-  private readonly LAT_SUSTAINED_DURATION_MS = 2500;
-  private readonly LAT_GRACE_MS             = 200;   // was 600 — faster visual update
-  private readonly LAT_CLEAR_THR            = 0.025; // hysteresis for returning to centered
-
-  // ── D. Side-to-side movement detector ────────────────────────────────────
-  // Two distinct side-changes within STS_WINDOW_MS = one S2S event.
+  // ── D-2. Side-to-side (yaw) ───────────────────────────────────────────────
   private stsPhase: StsPhase = 'none';
   private stsCrossings: number[] = [];
   private stsDisplayUntil = 0;
 
-  private readonly STS_THRESHOLD = 0.06;
-  private readonly STS_WINDOW_MS = 4000;
+  private readonly STS_THRESHOLD  = 0.06;
+  private readonly STS_WINDOW_MS  = 4000;
   private readonly STS_DISPLAY_MS = 2500;
 
-  // ── Main update ───────────────────────────────────────────────────────────
-  update(pitch: number, yaw: number, now: number): PostureDebugInfo {
-    // First frame — initialise everything from current values
-    if (this.baselinePitch === null) {
-      this.baselinePitch = pitch;
-      this.baselineYaw   = yaw;
-      this.smoothedPitch = pitch;
-      this.smoothedYaw   = yaw;
-      this.prevSmoothedPitch = pitch;
+  // ── Main update ────────────────────────────────────────────────────────────
+  update(rawPitch: number, rawYaw: number, rawRoll: number, now: number): PostureDebugInfo {
+
+    this.rawPitch = rawPitch;
+    this.rawYaw   = rawYaw;
+    this.rawRoll  = rawRoll;
+
+    // ── Calibration phase ───────────────────────────────────────────────────
+    if (!this.calibrated) {
+      this.calibPitchBuf.push(rawPitch);
+      this.calibYawBuf.push(rawYaw);
+      this.calibRollBuf.push(rawRoll);
+
+      // Initialise smoothers from first frame
+      if (this.calibPitchBuf.length === 1) {
+        this.smoothedPitch = rawPitch;
+        this.smoothedYaw   = rawYaw;
+        this.smoothedRoll  = rawRoll;
+        this.prevSmoothedPitch = rawPitch;
+      }
+
+      // EMA-smooth even during calibration so later code always has values
+      this.smoothedPitch = ema(this.smoothedPitch, rawPitch, this.SMOOTH_ALPHA);
+      this.smoothedYaw   = ema(this.smoothedYaw,   rawYaw,   this.SMOOTH_ALPHA);
+      this.smoothedRoll  = ema(this.smoothedRoll,  rawRoll,  this.SMOOTH_ALPHA);
+
+      const calibProgress = this.calibPitchBuf.length / this.CALIB_FRAMES;
+
+      if (this.calibPitchBuf.length >= this.CALIB_FRAMES) {
+        // Compute averages to set baselines
+        const avg = (arr: number[]) => arr.reduce((a, b) => a + b, 0) / arr.length;
+        this.baselinePitch = avg(this.calibPitchBuf);
+        this.baselineYaw   = avg(this.calibYawBuf);
+        this.baselineRoll  = avg(this.calibRollBuf);
+        this.calibrated    = true;
+      }
+
+      return this._snapshot(now, true, calibProgress);
     }
 
-    const prevPitch    = this.smoothedPitch;
-    this.smoothedPitch = ema(this.smoothedPitch, pitch, this.SMOOTH_ALPHA);
-    this.smoothedYaw   = ema(this.smoothedYaw,   yaw,   this.SMOOTH_ALPHA);
+    // ── Per-frame update ─────────────────────────────────────────────────────
+    const prevSmooth     = this.smoothedPitch;
+    this.smoothedPitch   = ema(this.smoothedPitch, rawPitch, this.SMOOTH_ALPHA);
+    this.smoothedYaw     = ema(this.smoothedYaw,   rawYaw,   this.SMOOTH_ALPHA);
+    this.smoothedRoll    = ema(this.smoothedRoll,  rawRoll,  this.SMOOTH_ALPHA);
+    const pitchDelta     = this.smoothedPitch - prevSmooth;
 
-    // Per-frame deltas on smoothed values
-    const pitchDelta = this.smoothedPitch - prevPitch;
-    const pitchDev   = this.smoothedPitch - this.baselinePitch;
-    const yawOffset  = this.smoothedYaw   - this.baselineYaw;  // signed
+    const pitchDev = this.smoothedPitch - this.baselinePitch;
+    const yawDev   = this.smoothedYaw   - this.baselineYaw;
+    const rollDev  = this.smoothedRoll  - this.baselineRoll;
 
-    this.prevSmoothedPitch = this.smoothedPitch;
-
-    // ── A. Posture droop ─────────────────────────────────────────────────────
+    // ── A. Posture ─────────────────────────────────────────────────────────
     this.currentPosture = this._classifyPosture(pitchDev, now);
 
-    // Baseline drift only when near neutral on each axis independently
-    if (pitchDev < this.SLIGHT_DROOP_THR && pitchDev > -0.08) {
+    // ── Baseline drift — only when near neutral on each axis ───────────────
+    if (pitchDev >= this.DROOP_CLEAR_THR && pitchDev < this.SLIGHT_DROOP_THR) {
+      // Slight positive range — still drift but slower
+      this.baselinePitch = ema(this.baselinePitch, this.smoothedPitch, this.BASELINE_ALPHA * 0.3);
+    } else if (pitchDev < this.DROOP_CLEAR_THR && pitchDev > -0.08) {
       this.baselinePitch = ema(this.baselinePitch, this.smoothedPitch, this.BASELINE_ALPHA);
     }
-    if (Math.abs(yawOffset) < this.LAT_SLIGHT_THR) {
-      this.baselineYaw = ema(this.baselineYaw!, this.smoothedYaw, this.BASELINE_ALPHA);
+    if (Math.abs(yawDev) < this.TURN_THR) {
+      this.baselineYaw = ema(this.baselineYaw, this.smoothedYaw, this.BASELINE_ALPHA);
+    }
+    if (Math.abs(rollDev) < this.TILT_THR) {
+      this.baselineRoll = ema(this.baselineRoll, this.smoothedRoll, this.BASELINE_ALPHA);
     }
 
-    // ── B. Nod detection ─────────────────────────────────────────────────────
-    this._updateNodDetector(pitchDelta, now);
+    // ── B. Turn ────────────────────────────────────────────────────────────
+    this.currentTurn = this._classifyTurn(yawDev, now);
 
-    // ── C. Lateral classification ────────────────────────────────────────────
-    this.currentLateral = this._classifyLateral(yawOffset, now);
+    // ── C. Tilt ────────────────────────────────────────────────────────────
+    this.currentTilt = this._classifyTilt(rollDev, now);
 
-    // ── D. Side-to-side detection ────────────────────────────────────────────
-    this._updateStsDetector(yawOffset, now);
+    // ── D. Movement ────────────────────────────────────────────────────────
+    this._updateNodFSM(pitchDelta, now);
+    this._updateSts(yawDev, now);
 
-    // ── Compose movement state ───────────────────────────────────────────────
-    // nodCount for SCORING uses 60 s window; DISPLAY uses much shorter 8 s window
-    const nodCountScore   = this.nodTimestamps.filter(t => now - t <= this.NOD_SCORE_MS).length;
-    const nodCountDisplay = this.nodTimestamps.filter(t => now - t <= this.NOD_DISPLAY_MS).length;
+    return this._snapshot(now, false, 1);
+  }
+
+  // ── Snapshot builder ─────────────────────────────────────────────────────
+  private _snapshot(now: number, calibrating: boolean, calibProgress: number): PostureDebugInfo {
+    const pitchDev = this.smoothedPitch - this.baselinePitch;
+    const yawDev   = this.smoothedYaw   - this.baselineYaw;
+    const rollDev  = this.smoothedRoll  - this.baselineRoll;
 
     this.stsCrossings = this.stsCrossings.filter(t => now - t <= this.STS_WINDOW_MS);
-    const stsCount = Math.floor(this.stsCrossings.length / 2);
+    const stsCount    = Math.floor(this.stsCrossings.length / 2);
+
+    const nodCountDisplay = this.nodTimestamps.filter(t => now - t <= this.NOD_DISPLAY_MS).length;
+    const nodCountScore   = this.nodTimestamps.filter(t => now - t <= this.NOD_SCORE_MS).length;
 
     let movementState: MovementState = 'none';
     if (now < this.stsDisplayUntil) {
       movementState = 'side_to_side';
     } else if (nodCountDisplay >= 2) {
-      // Only show 'nodding' while nods are recent (8 s window)
       movementState = 'nodding';
     }
 
     return {
-      postureState:  this.currentPosture,
-      lateralState:  this.currentLateral,
-      movementState,
-      pitch:         this.smoothedPitch,
-      yaw:           this.smoothedYaw,
-      baselinePitch: this.baselinePitch!,
-      baselineYaw:   this.baselineYaw!,
+      postureState:  calibrating ? 'stable'   : this.currentPosture,
+      turnState:     calibrating ? 'forward'  : this.currentTurn,
+      tiltState:     calibrating ? 'neutral'  : this.currentTilt,
+      movementState: calibrating ? 'none'     : movementState,
+
+      calibrating,
+      calibProgress,
+
+      rawPitch: this.rawPitch,
+      rawYaw:   this.rawYaw,
+      rawRoll:  this.rawRoll,
+
+      pitch: this.smoothedPitch,
+      yaw:   this.smoothedYaw,
+      roll:  this.smoothedRoll,
+
+      baselinePitch: this.baselinePitch,
+      baselineYaw:   this.baselineYaw,
+      baselineRoll:  this.baselineRoll,
+
       pitchDev,
-      yawDev:        yawOffset, // signed: - = left, + = right
-      nodCount:      nodCountScore,
+      yawDev,
+      rollDev,
+
+      nodCount:     nodCountScore,
       stsCount,
-      nodStateName:  this.nodState,
+      nodStateName: this.nodFSM,
     };
   }
 
-  // ── A. Posture classification with hysteresis ─────────────────────────────
+  // ── A. Pitch → Posture ────────────────────────────────────────────────────
   private _classifyPosture(pitchDev: number, now: number): PostureState {
     if (pitchDev > this.SLIGHT_DROOP_THR) {
       if (this.droopStartTime === null) this.droopStartTime = now;
@@ -291,173 +403,182 @@ export class PostureAnalyzer {
       if (held >= this.SLIGHT_DROOP_DURATION_MS) {
         return 'slight_droop';
       }
-      // Not yet held long enough — keep current to avoid flicker
+      // Still in grace period — hold previous to avoid flash
       return this.currentPosture === 'sustained_droop' ? 'slight_droop' : this.currentPosture;
     }
-
-    // Hysteresis: only clear droop when well below threshold
     if (pitchDev < this.DROOP_CLEAR_THR) {
       this.droopStartTime = null;
       return 'stable';
     }
-
-    // In the hysteresis band — hold current state
-    return this.currentPosture;
+    return this.currentPosture; // hysteresis band
   }
 
-  // ── B. Nod detector state machine ─────────────────────────────────────────
-  //
-  // idle → descending: pitch rising fast enough (NOD_MIN_VELOCITY)
-  // descending → ascending: pitch reversed downward AND amplitude ≥ NOD_MIN_AMPLITUDE
-  //                          AND descent happened within NOD_DESCENT_MAX_MS
-  // descending → idle: timeout (took too long), or head never reversed
-  // ascending → cooldown: recovery ≥ NOD_MIN_RECOVERY within NOD_RECOVERY_MAX_MS ← KEY FIX
-  // ascending → idle: recovery too slow (deliberate head-raise, not a nod)
-  // cooldown → idle: after NOD_COOLDOWN_MS
-  //
-  private _updateNodDetector(pitchDelta: number, now: number): void {
-    switch (this.nodState) {
+  // ── B. Yaw → Turn ─────────────────────────────────────────────────────────
+  // yawDev > 0 = person turned LEFT (nose toward image-right in raw feed)
+  // yawDev < 0 = person turned RIGHT
+  private _classifyTurn(yawDev: number, now: number): TurnState {
+    const absYaw = Math.abs(yawDev);
+    const side: 'left' | 'right' | null =
+      yawDev >  this.TURN_THR ? 'left'  :
+      yawDev < -this.TURN_THR ? 'right' : null;
+
+    if (side === null) {
+      if (absYaw < this.TURN_CLEAR_THR) {
+        this.turnStartTime = null;
+        this.lastTurnSide  = null;
+        return 'forward';
+      }
+      return this.currentTurn; // hysteresis
+    }
+
+    if (side !== this.lastTurnSide) {
+      this.turnStartTime = now;
+      this.lastTurnSide  = side;
+    } else if (this.turnStartTime === null) {
+      this.turnStartTime = now;
+    }
+
+    const held = now - this.turnStartTime!;
+
+    if (absYaw > this.TURN_SUSTAINED_THR && held >= this.TURN_SUSTAINED_MS) {
+      return side === 'left' ? 'sustained_left' : 'sustained_right';
+    }
+    if (held >= this.TURN_GRACE_MS) {
+      return side === 'left' ? 'turned_left' : 'turned_right';
+    }
+    return this.currentTurn === 'forward' ? 'forward' : this.currentTurn;
+  }
+
+  // ── C. Roll → Tilt ────────────────────────────────────────────────────────
+  // rollDev > 0 = tilted to person's RIGHT shoulder
+  // rollDev < 0 = tilted to person's LEFT shoulder
+  private _classifyTilt(rollDev: number, now: number): TiltState {
+    const absRoll = Math.abs(rollDev);
+    const dir: 'left' | 'right' | null =
+      rollDev >  this.TILT_THR ? 'right' :
+      rollDev < -this.TILT_THR ? 'left'  : null;
+
+    if (dir === null) {
+      if (absRoll < this.TILT_CLEAR_THR) {
+        this.tiltStartTime = null;
+        this.lastTiltDir   = null;
+        return 'neutral';
+      }
+      return this.currentTilt; // hysteresis
+    }
+
+    if (dir !== this.lastTiltDir) {
+      this.tiltStartTime = now;
+      this.lastTiltDir   = dir;
+    } else if (this.tiltStartTime === null) {
+      this.tiltStartTime = now;
+    }
+
+    const held = now - this.tiltStartTime!;
+
+    if (absRoll > this.TILT_SUSTAINED_THR && held >= this.TILT_SUSTAINED_MS) {
+      return dir === 'right' ? 'sustained_right_tilt' : 'sustained_left_tilt';
+    }
+    if (held >= this.TILT_GRACE_MS) {
+      return dir === 'right' ? 'tilted_right' : 'tilted_left';
+    }
+    return this.currentTilt === 'neutral' ? 'neutral' : this.currentTilt;
+  }
+
+  // ── D-1. Nod FSM ──────────────────────────────────────────────────────────
+  private _updateNodFSM(pitchDelta: number, now: number): void {
+    switch (this.nodFSM) {
       case 'idle':
         if (pitchDelta > this.NOD_MIN_VELOCITY) {
-          this.nodState      = 'descending';
+          this.nodFSM        = 'descending';
           this.nodStartPitch = this.smoothedPitch;
           this.nodPeakPitch  = this.smoothedPitch;
-          this.nodStateStart = now;
+          this.nodDescentStart = now;
         }
         break;
 
       case 'descending':
-        // Track the deepest point reached
-        if (this.smoothedPitch > this.nodPeakPitch) {
-          this.nodPeakPitch = this.smoothedPitch;
+        if (this.smoothedPitch > this.nodPeakPitch) this.nodPeakPitch = this.smoothedPitch;
+        if (now - this.nodDescentStart > this.NOD_DESCENT_MAX_MS) {
+          this.nodFSM = 'idle'; break;
         }
-        // Timeout — descent took too long (probably sustained droop, not a nod)
-        if (now - this.nodStateStart > this.NOD_DESCENT_MAX_MS) {
-          this.nodState = 'idle';
-          break;
-        }
-        // Pitch reversed upward — check if descent was big enough
         if (pitchDelta < -this.NOD_MIN_VELOCITY) {
           const amplitude = this.nodPeakPitch - this.nodStartPitch;
           if (amplitude >= this.NOD_MIN_AMPLITUDE) {
-            this.nodState  = 'ascending';
-            this.nodAscStart = now; // ← start the recovery timer
+            this.nodFSM    = 'ascending';
+            this.nodAscStart = now;
           } else {
-            // Too small — ignore (micro-movement or noise)
-            this.nodState = 'idle';
+            this.nodFSM = 'idle';
           }
         }
         break;
 
       case 'ascending': {
-        // KEY FIX: recovery must happen quickly (max 1.2 s from start of ascent)
-        // This distinguishes a real nod bounce-back from a deliberate head-raise after droop
         if (now - this.nodAscStart > this.NOD_RECOVERY_MAX_MS) {
-          this.nodState = 'idle';
-          break;
+          this.nodFSM = 'idle'; break;
         }
         const recovery = this.nodPeakPitch - this.smoothedPitch;
         if (recovery >= this.NOD_MIN_RECOVERY) {
-          // ✓ Confirmed nod
           this.nodTimestamps.push(now);
-          this.nodState    = 'cooldown';
-          this.nodStateStart = now;
+          this.nodFSM        = 'cooldown';
+          this.nodDescentStart = now;
         }
         break;
       }
 
       case 'cooldown':
-        if (now - this.nodStateStart > this.NOD_COOLDOWN_MS) {
-          this.nodState = 'idle';
-        }
+        if (now - this.nodDescentStart > this.NOD_COOLDOWN_MS) this.nodFSM = 'idle';
         break;
     }
   }
 
-  // ── C. Lateral classification with hysteresis ─────────────────────────────
-  private _classifyLateral(yawOffset: number, now: number): LateralState {
-    // yawOffset < 0 = person's LEFT, > 0 = person's RIGHT
-    const absYaw = Math.abs(yawOffset);
-    const side   = yawOffset < -this.LAT_SLIGHT_THR ? 'left' :
-                   yawOffset >  this.LAT_SLIGHT_THR ? 'right' : null;
-
-    if (side === null) {
-      // Hysteresis: only return to 'centered' when well inside center zone
-      if (absYaw < this.LAT_CLEAR_THR) {
-        this.latStartTime       = null;
-        this.lastNonCenterSide  = null;
-        return 'centered';
-      }
-      // Still in hysteresis band — hold previous state
-      return this.currentLateral;
-    }
-
-    // New side or continuing same side
-    if (side !== this.lastNonCenterSide) {
-      // Changed sides — reset timer
-      this.latStartTime      = now;
-      this.lastNonCenterSide = side;
-    } else if (this.latStartTime === null) {
-      this.latStartTime = now;
-    }
-
-    const held = now - this.latStartTime!;
-
-    if (absYaw > this.LAT_SUSTAINED_THR && held >= this.LAT_SUSTAINED_DURATION_MS) {
-      return side === 'left' ? 'sustained_left' : 'sustained_right';
-    }
-    if (held >= this.LAT_GRACE_MS) {
-      return side === 'left' ? 'turned_left' : 'turned_right';
-    }
-    // Within grace period — hold current state to avoid flicker
-    return this.currentLateral === 'centered' ? 'centered' : this.currentLateral;
-  }
-
-  // ── D. Side-to-side detector ──────────────────────────────────────────────
-  private _updateStsDetector(yawOffset: number, now: number): void {
+  // ── D-2. Side-to-side ─────────────────────────────────────────────────────
+  private _updateSts(yawDev: number, now: number): void {
     const side: StsPhase =
-      yawOffset < -this.STS_THRESHOLD ? 'left_held' :
-      yawOffset >  this.STS_THRESHOLD ? 'right_held' : 'none';
+      yawDev >  this.STS_THRESHOLD ? 'right_held' :
+      yawDev < -this.STS_THRESHOLD ? 'left_held'  : 'none';
 
     if (side !== 'none' && side !== this.stsPhase && this.stsPhase !== 'none') {
-      // Crossed from one held side to the opposite held side
       this.stsCrossings.push(now);
       this.stsCrossings = this.stsCrossings.filter(t => now - t <= this.STS_WINDOW_MS);
       if (this.stsCrossings.length >= 2) {
         this.stsDisplayUntil = now + this.STS_DISPLAY_MS;
       }
     }
-    if (side !== 'none') {
-      this.stsPhase = side;
-    }
-    // When passing through center (side === 'none'), don't clear stsPhase
-    // so the next side-crossing is still detected
+    if (side !== 'none') this.stsPhase = side;
   }
 
-  getNodTimestamps() { return this.nodTimestamps; }
-
   reset() {
-    this.baselinePitch    = null;
-    this.baselineYaw      = null;
-    this.smoothedPitch    = 0;
-    this.smoothedYaw      = 0;
+    this.calibPitchBuf = [];
+    this.calibYawBuf   = [];
+    this.calibRollBuf  = [];
+    this.calibrated    = false;
+    this.baselinePitch = 0;
+    this.baselineYaw   = 0;
+    this.baselineRoll  = 0;
+    this.smoothedPitch = 0;
+    this.smoothedYaw   = 0;
+    this.smoothedRoll  = 0;
     this.prevSmoothedPitch = 0;
-    this.droopStartTime   = null;
-    this.currentPosture   = 'stable';
-    this.nodState         = 'idle';
-    this.nodTimestamps    = [];
-    this.stsCrossings     = [];
-    this.stsDisplayUntil  = 0;
-    this.stsPhase         = 'none';
-    this.latStartTime     = null;
-    this.lastNonCenterSide = null;
-    this.currentLateral   = 'centered';
+    this.droopStartTime    = null;
+    this.currentPosture    = 'stable';
+    this.turnStartTime     = null;
+    this.lastTurnSide      = null;
+    this.currentTurn       = 'forward';
+    this.tiltStartTime     = null;
+    this.lastTiltDir       = null;
+    this.currentTilt       = 'neutral';
+    this.nodFSM            = 'idle';
+    this.nodTimestamps     = [];
+    this.stsCrossings      = [];
+    this.stsDisplayUntil   = 0;
+    this.stsPhase          = 'none';
   }
 }
 
-// ---------------------------------------------------------------------------
-// Signal Smoother — EAR / MAR exponential smoothing (unchanged)
-// ---------------------------------------------------------------------------
+// ─────────────────────────────────────────────────────────────────────────────
+// Signal Smoother — EAR / MAR (unchanged)
+// ─────────────────────────────────────────────────────────────────────────────
 
 export class SignalSmoother {
   private smoothedEAR = 0.3;
