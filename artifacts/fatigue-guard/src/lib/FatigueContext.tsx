@@ -116,14 +116,15 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  // Keep stable ref in sync with state (avoids stale-closure issues in effects)
-  useEffect(() => { hfModalOpenRef.current = isHighFatigueModalOpen; }, [isHighFatigueModalOpen]);
-
   // ── Sound + high-fatigue modal trigger ─────────────────────────────────────
   // Runs every time the score or level changes.
   // Sound fires on upward level crossings (or same-level cooldown elapsed).
   // Modal fires when score first crosses 75 from below; re-arms after score
-  // drops below 65 and then rises above 75 again, OR after a 10-min cooldown.
+  // drops below HF_CLEAR, then rises above HF_THRESHOLD again, OR after
+  // HF_REOPEN_COOLDOWN ms has elapsed since the last dismissal.
+  //
+  // IMPORTANT: hfModalOpenRef is updated SYNCHRONOUSLY here (not via a
+  // separate effect) to avoid a one-render lag that would cause double-opens.
   useEffect(() => {
     if (!faceDetected && !isDemoMode) return;
 
@@ -152,17 +153,23 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
     // ── Modal ──────────────────────────────────────────────────────────────
     if (score > HF_THRESHOLD) {
       if (hfBeenBelowRef.current) {
-        // Crossed upward from below — open immediately
+        // First crossing above threshold — open immediately.
+        // Sync ref synchronously so the next effect run sees it as open.
         setIsHighFatigueModalOpen(true);
+        hfModalOpenRef.current = true;
         hfBeenBelowRef.current = false;
       } else if (!hfModalOpenRef.current) {
-        // Already above threshold and dismissed — reopen after cooldown
-        if (now - hfDismissedAtRef.current > HF_REOPEN_COOLDOWN) {
+        // Modal was dismissed while score is still high.
+        // Only reopen once the cooldown has elapsed (and was actually dismissed,
+        // i.e. hfDismissedAtRef > 0 — guards against the 0-epoch false positive).
+        if (hfDismissedAtRef.current > 0 &&
+            now - hfDismissedAtRef.current > HF_REOPEN_COOLDOWN) {
           setIsHighFatigueModalOpen(true);
+          hfModalOpenRef.current = true;
         }
       }
     } else if (score < HF_CLEAR) {
-      // Score returned to safe zone — re-arm for the next crossing
+      // Score returned to safe zone — re-arm for the next crossing.
       hfBeenBelowRef.current = true;
     }
   }, [metrics.score, metrics.level, faceDetected, isDemoMode]);
@@ -383,6 +390,7 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
 
   const dismissHighFatigueModal = () => {
     setIsHighFatigueModalOpen(false);
+    hfModalOpenRef.current = false;       // sync ref synchronously to prevent re-trigger
     hfDismissedAtRef.current = Date.now();
   };
 

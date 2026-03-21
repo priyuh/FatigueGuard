@@ -59,7 +59,7 @@ class AlertSoundManager {
 
   private _tone(freq: number, durationSec: number, delaySec = 0, vol = 0.35): void {
     const ctx = this._initCtx();
-    if (!ctx || ctx.state === 'suspended') return;
+    if (!ctx) return;
 
     const osc  = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -80,13 +80,26 @@ class AlertSoundManager {
 
   /**
    * Play an alert tone.
-   * @returns true if the sound actually played; false if muted or audio locked.
+   * @returns true if the sound was scheduled; false if muted or audio never
+   * unlocked (i.e. no user gesture has occurred yet on this page).
+   *
+   * Note: we trust `_audioUnlocked` rather than checking `ctx.state === 'suspended'`
+   * because resume() is async — the state can still read as 'suspended' for a
+   * brief moment after the user gesture fires, which would cause a false negative.
+   * Once the gesture has occurred, WebAudio will schedule queued nodes correctly.
    */
   play(level: AlertSoundLevel): boolean {
     if (this._muted) return false;
+    if (!this._audioUnlocked) return false;
 
     const ctx = this._initCtx();
-    if (!ctx || ctx.state === 'suspended') return false;
+    if (!ctx) return false;
+
+    // Ensure the context is running; if it's still transitioning from a gesture,
+    // resume it again (no-op if already running).
+    if (ctx.state !== 'running') {
+      ctx.resume().catch(() => {});
+    }
 
     if (level === 'warn') {
       this._tone(600, 0.25);
@@ -97,6 +110,7 @@ class AlertSoundManager {
     }
 
     this._lastPlayedAt = Date.now();
+    this._notify(); // update debug panel timestamp in real time
     return true;
   }
 
