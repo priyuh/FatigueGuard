@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Shield, Bug } from 'lucide-react';
+import { Shield, Bug, Volume2, VolumeX } from 'lucide-react';
 import { ModeSelector } from './ModeSelector';
 import { DemoMode } from './DemoMode';
 import { useFatigue } from '@/lib/FatigueContext';
@@ -13,7 +13,7 @@ function formatTime(secs: number) {
 
 export function TopBar() {
   const [sessionTime, setSessionTime] = useState(0);
-  const { isDebugMode, setDebugMode } = useFatigue();
+  const { isDebugMode, setDebugMode, isSoundMuted, toggleSoundMute } = useFatigue();
 
   useEffect(() => {
     const timer = setInterval(() => setSessionTime(p => p + 1), 1000);
@@ -41,6 +41,20 @@ export function TopBar() {
       </div>
 
       <div className="flex items-center gap-3">
+        {/* Sound mute toggle */}
+        <button
+          onClick={toggleSoundMute}
+          title={isSoundMuted ? 'Unmute alert sounds' : 'Mute alert sounds'}
+          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+            isSoundMuted
+              ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+              : 'bg-white/5 border-white/10 text-muted-foreground hover:bg-white/10'
+          }`}
+        >
+          {isSoundMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+          {isSoundMuted ? 'Muted' : 'Sound'}
+        </button>
+
         {/* Debug toggle */}
         <button
           onClick={() => setDebugMode(!isDebugMode)}

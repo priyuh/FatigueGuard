@@ -1,5 +1,6 @@
 import React from 'react';
 import { useFatigue } from '@/lib/FatigueContext';
+import { alertSoundManager } from '@/lib/alert-sound';
 import { Card } from '@/components/ui/card';
 import { Terminal } from 'lucide-react';
 
@@ -7,6 +8,7 @@ export function DebugPanel() {
   const {
     metrics, mode, isTabVisible, faceDetected,
     notifPermission, lastNotifTime, monitoringStatus, activeReminder,
+    isSoundMuted, isHighFatigueModalOpen,
   } = useFatigue();
   const d = metrics.debug;
 
@@ -75,6 +77,18 @@ export function DebugPanel() {
 
     ['─── Reminders ────────', ''],
     ['Active',           activeReminder?.id ?? 'none'],
+
+    ['─── Alert Sound ───────', ''],
+    ['Audio unlocked',   alertSoundManager.audioUnlocked ? 'yes (gesture ok)' : 'no (need click)'],
+    ['Sound muted',      isSoundMuted ? 'yes' : 'no'],
+    ['Last played',      alertSoundManager.lastPlayedAt > 0
+                           ? new Date(alertSoundManager.lastPlayedAt).toLocaleTimeString()
+                           : 'never'],
+
+    ['─── High-Fatigue Modal ─', ''],
+    ['Modal open',       isHighFatigueModalOpen ? 'YES' : 'no'],
+    ['HF threshold',     '75'],
+    ['HF clear thr.',    '65'],
   ];
 
   const stateVal = (key: string, val: string | number) => {
@@ -86,6 +100,9 @@ export function DebugPanel() {
     if (key === 'Nod FSM' && val !== 'idle') return 'text-orange-400';
     if (key === 'Calibrating' && String(val).startsWith('yes')) return 'text-cyan-400';
     if (key === 'Active' && val !== 'none') return 'text-cyan-400';
+    if (key === 'Modal open' && val === 'YES') return 'text-rose-400 font-bold';
+    if (key === 'Sound muted' && val === 'yes') return 'text-amber-400';
+    if (key === 'Audio unlocked' && String(val).startsWith('no')) return 'text-yellow-400';
     return 'text-foreground/80';
   };
 

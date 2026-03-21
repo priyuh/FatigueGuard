@@ -6,6 +6,7 @@ import { useToast } from '@/hooks/use-toast';
 import { notificationManager, NotificationPermissionState } from '@/lib/notification-manager';
 import { monitoringController, MonitoringState, MonitoringStatus } from '@/lib/monitoring-controller';
 import { reminderManager, Reminder } from '@/lib/reminder-manager';
+import { alertSoundManager } from '@/lib/alert-sound';
 
 export interface Alert {
   id: string;
@@ -52,6 +53,12 @@ interface FatigueContextType {
   monitoringStatus: MonitoringStatus;
   // Manual recalibration
   recalibrate: () => void;
+  // Alert sound
+  isSoundMuted: boolean;
+  toggleSoundMute: () => void;
+  // High-fatigue modal
+  isHighFatigueModalOpen: boolean;
+  dismissHighFatigueModal: () => void;
 }
 
 const FatigueContext = createContext<FatigueContextType | null>(null);
@@ -66,6 +73,21 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
   const [sprintDuration, setSprintDuration] = useState<number | null>(25 * 60);
   const [sprintRemaining, setSprintRemaining] = useState<number | null>(null);
   const [activeReminder, setActiveReminder] = useState<Reminder | null>(null);
+
+  // ── Alert sound ────────────────────────────────────────────────────────────
+  const [isSoundMuted, setIsSoundMuted] = useState(alertSoundManager.muted);
+  const prevSoundLevelRef   = useRef<'none' | 'warn' | 'high'>('none');
+  const lastSoundPlayedRef  = useRef(0);
+  const SOUND_COOLDOWN_MS   = 30_000; // min ms before replaying the same sound level
+
+  // ── High-fatigue modal ─────────────────────────────────────────────────────
+  const [isHighFatigueModalOpen, setIsHighFatigueModalOpen] = useState(false);
+  const hfModalOpenRef       = useRef(false);    // stable ref to avoid stale closure
+  const hfBeenBelowRef       = useRef(true);     // true = score was below threshold recently
+  const hfDismissedAtRef     = useRef(0);        // timestamp of last dismissal
+  const HF_THRESHOLD         = 75;
+  const HF_CLEAR             = 65;               // hysteresis — must drop this low before re-arming
+  const HF_REOPEN_COOLDOWN   = 10 * 60_000;      // 10 min before auto-reopen when score stays high
 
   // Notification state (sync from singleton + live Notification.permission check)
   const [notifPermission, setNotifPermission] = useState<NotificationPermissionState>(
@@ -86,6 +108,64 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
   const lastAlertTime = useRef(0);
   const sprintIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const sessionStartRef = useRef<number>(0);
+
+  // Sync alert sound manager mute state
+  useEffect(() => {
+    return alertSoundManager.subscribe(() => {
+      setIsSoundMuted(alertSoundManager.muted);
+    });
+  }, []);
+
+  // Keep stable ref in sync with state (avoids stale-closure issues in effects)
+  useEffect(() => { hfModalOpenRef.current = isHighFatigueModalOpen; }, [isHighFatigueModalOpen]);
+
+  // ── Sound + high-fatigue modal trigger ─────────────────────────────────────
+  // Runs every time the score or level changes.
+  // Sound fires on upward level crossings (or same-level cooldown elapsed).
+  // Modal fires when score first crosses 75 from below; re-arms after score
+  // drops below 65 and then rises above 75 again, OR after a 10-min cooldown.
+  useEffect(() => {
+    if (!faceDetected && !isDemoMode) return;
+
+    const score = metrics.score;
+    const level = metrics.level;
+    const now   = Date.now();
+
+    // ── Sound ──────────────────────────────────────────────────────────────
+    const soundLevel: 'none' | 'warn' | 'high' =
+      level === 'high_risk' ? 'high' :
+      level === 'moderate'  ? 'warn' : 'none';
+
+    const prevLevel = prevSoundLevelRef.current;
+    const ord = (l: string) => l === 'high' ? 2 : l === 'warn' ? 1 : 0;
+    const goingUp      = ord(soundLevel) > ord(prevLevel);
+    const cooldownDone = soundLevel !== 'none' &&
+                         soundLevel === prevLevel &&
+                         now - lastSoundPlayedRef.current > SOUND_COOLDOWN_MS;
+
+    if (soundLevel !== 'none' && (goingUp || cooldownDone)) {
+      const played = alertSoundManager.play(soundLevel);
+      if (played) lastSoundPlayedRef.current = now;
+    }
+    prevSoundLevelRef.current = soundLevel;
+
+    // ── Modal ──────────────────────────────────────────────────────────────
+    if (score > HF_THRESHOLD) {
+      if (hfBeenBelowRef.current) {
+        // Crossed upward from below — open immediately
+        setIsHighFatigueModalOpen(true);
+        hfBeenBelowRef.current = false;
+      } else if (!hfModalOpenRef.current) {
+        // Already above threshold and dismissed — reopen after cooldown
+        if (now - hfDismissedAtRef.current > HF_REOPEN_COOLDOWN) {
+          setIsHighFatigueModalOpen(true);
+        }
+      }
+    } else if (score < HF_CLEAR) {
+      // Score returned to safe zone — re-arm for the next crossing
+      hfBeenBelowRef.current = true;
+    }
+  }, [metrics.score, metrics.level, faceDetected, isDemoMode]);
 
   // Sync notification manager state
   useEffect(() => {
@@ -301,6 +381,13 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
 
   const dismissAlert = () => setActiveAlert(null);
 
+  const dismissHighFatigueModal = () => {
+    setIsHighFatigueModalOpen(false);
+    hfDismissedAtRef.current = Date.now();
+  };
+
+  const toggleSoundMute = () => alertSoundManager.toggleMute();
+
   const dismissReminder = () => {
     reminderManager.dismiss();
     setActiveReminder(null);
@@ -326,6 +413,10 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
       activeReminder, dismissReminder,
       monitoringStatus,
       recalibrate,
+      isSoundMuted,
+      toggleSoundMute,
+      isHighFatigueModalOpen,
+      dismissHighFatigueModal,
     }}>
       {children}
     </FatigueContext.Provider>

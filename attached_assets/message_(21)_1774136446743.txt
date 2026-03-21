@@ -1,0 +1,108 @@
+Update the existing FatigueGuard project to add stronger alert escalation UX for fatigue warnings.
+
+Do not rebuild the app from scratch. Make targeted changes to the current codebase so the alert sound and high-fatigue splash modal work reliably.
+
+Main goals:
+1. When fatigue levels rise and an alert is triggered, play a warning/notification sound
+2. If fatigue level goes above 75, show a blocking splash screen / modal that the user must manually close
+3. Keep the behavior clean, not spammy
+4. Make this work with the existing fatigue scoring and alert system
+
+Requirements:
+
+1. Alert sound for fatigue warnings
+- When a fatigue alert is triggered, play a short warning/notification sound
+- The sound should play for fatigue alerts, not for every tiny UI update
+- Add cooldown logic so the sound does not play repeatedly every second
+- Only play the sound when:
+  - fatigue crosses into a higher alert range
+  - or a new meaningful fatigue alert is issued
+- Do not replay sound constantly while the score stays in the same range
+
+Suggested alert ranges:
+- 0–49: no sound
+- 50–74: standard fatigue warning sound when entering this range
+- 75+: stronger high-fatigue handling
+
+Implementation notes:
+- Use a browser-safe audio approach
+- Preload the sound if needed
+- Respect browser autoplay restrictions as much as possible
+- If audio cannot autoplay before user interaction, handle gracefully and show a debug/status note
+- Add an option in the UI to mute/unmute alert sounds
+- Add volume control if simple to implement, otherwise just mute toggle
+
+2. High-fatigue splash screen / blocking modal
+- If fatigue score becomes greater than 75, show a prominent modal / splash overlay
+- This should visually interrupt the user and require them to manually dismiss it with an X button or close button
+- The splash screen should not disappear automatically
+- The user must explicitly close it
+- Make the message clear and serious but not overly dramatic
+
+Example message:
+Title:
+High Fatigue Warning
+
+Body:
+Your fatigue level is elevated. Please take a short break, sit upright, rest your eyes, and reset before continuing.
+
+Add:
+- current fatigue score
+- fatigue level label
+- dominant reason if available
+- recommendation text if available
+
+3. Modal behavior / anti-spam logic
+- Do not spawn a new modal every frame while the fatigue score stays above 75
+- Only trigger the modal when:
+  - the score first crosses above 75
+  - or after a cooldown / reset if the user had previously returned below threshold and then rose above it again
+- Once dismissed, do not reopen immediately unless:
+  - score drops below threshold and later rises above it again
+  - or a reasonable cooldown has elapsed and the condition remains severe
+- Prevent multiple stacked modals
+
+4. Alert manager integration
+- Integrate this behavior into the existing alert orchestration system cleanly
+- Keep alert sound logic separate from modal visibility logic if possible
+- Use existing fatigue score / fatigue level / recommendation fields
+- Do not hardcode random duplicate logic in multiple places
+
+5. UI additions
+Add:
+- mute/unmute alert sound toggle
+- maybe a small alert settings section or card
+- high-fatigue modal component
+- audio status or debug note if useful
+
+6. Debug / testing support
+Add simple debug visibility for:
+- last alert sound played timestamp
+- whether sound is muted
+- whether high-fatigue modal is currently open
+- last modal trigger timestamp
+
+7. Acceptance tests
+After implementing, verify:
+- if fatigue rises into warning range, warning sound plays once
+- sound does not replay continuously while score remains in the same range
+- if fatigue rises above 75, blocking splash modal appears
+- modal includes fatigue score and message
+- modal requires manual close
+- modal does not immediately reopen after close unless threshold logic says it should
+- mute toggle prevents sound playback
+- no duplicate stacked modals appear
+
+8. Code quality
+- make targeted updates only
+- keep code modular and readable
+- fix imports/state wiring if needed
+- do not break existing alerts, posture, or dashboard updates
+- if browser audio restrictions require a user gesture first, handle that gracefully and document it in the UI or README
+
+After implementing, provide:
+- summary of files changed
+- how the sound trigger works
+- how the 75+ splash modal trigger works
+- any browser limitations for audio playback
+- how to test both features quickly
