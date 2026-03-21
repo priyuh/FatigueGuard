@@ -1,289 +1,328 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { FaceMesh, Results } from '@mediapipe/face_mesh';
-import { getEAR, getMAR, getHeadPitch, clamp } from '@/lib/math-utils';
+import { getEAR, getMAR, getHeadPose, clamp } from '@/lib/math-utils';
+import { YawnDetector, PostureAnalyzer, PostureDebugInfo, SignalSmoother } from '@/lib/detectors';
+import { OperatingMode, getModeConfig } from '@/lib/mode-config';
 
-export type OperatingMode = 'work' | 'study' | 'driving';
+export type { OperatingMode };
+export type PostureState = 'stable' | 'slight_droop' | 'sustained_droop' | 'nodding' | 'instability';
 
 export interface FatigueMetrics {
   score: number;
   level: 'focused' | 'mild' | 'moderate' | 'high_risk';
-  blinkRate: number; // blinks per minute
-  perclos: number;   // % of time eyes closed in last 60s
-  yawnCount: number; // yawns in last 60s
-  headNodCount: number; // head nods down in last 60s
+  blinkRate: number;
+  perclos: number;
+  yawnCount: number;
+  headNodCount: number;
   reason: string;
+  postureState: PostureState;
+  postureDeviation: number;
+  headPitch: number;
+  headYaw: number;
+  debug: {
+    yawnState: string;
+    yawnDuration: number;
+    yawnPeak: number;
+    smoothedEAR: number;
+    smoothedMAR: number;
+    baselinePitch: number;
+    nodCount: number;
+  };
 }
 
 export interface EngineState {
   isReady: boolean;
   faceDetected: boolean;
+  isTabVisible: boolean;
   metrics: FatigueMetrics;
 }
 
-// MediaPipe Landmark Indices
-const LEFT_EYE = [362, 385, 387, 263, 373, 380];
-const RIGHT_EYE = [33, 160, 158, 133, 153, 144];
-const MOUTH = [13, 14, 308, 78];
+const LEFT_EYE  = [362, 385, 387, 263, 373, 380];
+const RIGHT_EYE = [33,  160, 158, 133, 153, 144];
+const MOUTH     = [13,  14,  308, 78];
 
-interface FrameData {
-  timestamp: number;
-  ear: number;
-  mar: number;
-  pitch: number;
+function defaultMetrics(): FatigueMetrics {
+  return {
+    score: 0, level: 'focused', blinkRate: 0, perclos: 0,
+    yawnCount: 0, headNodCount: 0, reason: 'Monitoring baseline...',
+    postureState: 'stable', postureDeviation: 0, headPitch: 0, headYaw: 0,
+    debug: { yawnState: 'closed', yawnDuration: 0, yawnPeak: 0,
+             smoothedEAR: 0.3, smoothedMAR: 0, baselinePitch: 0, nodCount: 0 },
+  };
 }
 
 export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const videoRef  = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  
+
   const [state, setState] = useState<EngineState>({
-    isReady: false,
-    faceDetected: false,
-    metrics: {
-      score: 0,
-      level: 'focused',
-      blinkRate: 0,
-      perclos: 0,
-      yawnCount: 0,
-      headNodCount: 0,
-      reason: 'Monitoring baseline...'
-    }
+    isReady: false, faceDetected: false,
+    isTabVisible: !document.hidden,
+    metrics: defaultMetrics(),
   });
 
-  // Rolling buffer for 60 seconds
-  const bufferRef = useRef<FrameData[]>([]);
-  // Timestamped arrays for rolling-window counting
+  // Signal buffers (rolling 60 s)
+  const bufferRef          = useRef<{ timestamp: number; ear: number }[]>([]);
   const blinkTimestampsRef = useRef<number[]>([]);
-  const yawnTimestampsRef = useRef<number[]>([]);
-  const nodTimestampsRef = useRef<number[]>([]);
-  const isEyeClosedRef = useRef<boolean>(false);
-  const isYawningRef = useRef<boolean>(false);
-  const basePitchRef = useRef<number | null>(null);
-  const isNoddingRef = useRef<boolean>(false);
+  const yawnTimestampsRef  = useRef<number[]>([]);
+  const isEyeClosedRef     = useRef(false);
 
-  // Demo mode state overrides
-  const demoStartTimeRef = useRef<number>(0);
+  // Stable detector instances
+  const yawnDet    = useRef(new YawnDetector());
+  const postureDet = useRef(new PostureAnalyzer());
+  const smoother   = useRef(new SignalSmoother());
 
+  // Posture snapshot written every frame, read every 1 s
+  const postureSnap = useRef<PostureDebugInfo>({
+    state: 'stable', currentPitch: 0, baselinePitch: 0,
+    deviation: 0, nodCount: 0, yaw: 0,
+  });
+
+  // Demo
+  const demoStartRef = useRef(0);
+
+  // ── Tab visibility ────────────────────────────────────────────────────────
+  useEffect(() => {
+    function onVisibility() {
+      const visible = !document.hidden;
+      setState(prev => ({ ...prev, isTabVisible: visible }));
+      if (visible) {
+        // Flush stale data on resume to avoid metric spikes
+        bufferRef.current          = [];
+        blinkTimestampsRef.current = [];
+        yawnTimestampsRef.current  = [];
+        yawnDet.current.reset();
+        postureDet.current.reset();
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
+
+  // ── Per-frame MediaPipe callback ──────────────────────────────────────────
   const processFrame = useCallback((results: Results) => {
+    if (document.hidden) return;
+
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext('2d');
-    
-    if (canvas && ctx) {
-      ctx.save();
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      
-      // Draw video frame
-      ctx.drawImage(results.image, 0, 0, canvas.width, canvas.height);
+    if (!canvas || !ctx) return;
 
-      const now = Date.now();
+    ctx.save();
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(results.image, 0, 0, canvas.width, canvas.height);
 
-      if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
-        const landmarks = results.multiFaceLandmarks[0];
-        
-        // --- DRAW LANDMARKS (Techy Overlay) ---
-        ctx.fillStyle = '#06b6d4'; // Cyan
-        LEFT_EYE.concat(RIGHT_EYE).forEach(idx => {
-          const p = landmarks[idx];
-          ctx.beginPath();
-          ctx.arc(p.x * canvas.width, p.y * canvas.height, 1.5, 0, 2 * Math.PI);
-          ctx.fill();
-        });
-        ctx.fillStyle = '#fbbf24'; // Yellow
-        MOUTH.forEach(idx => {
-          const p = landmarks[idx];
-          ctx.beginPath();
-          ctx.arc(p.x * canvas.width, p.y * canvas.height, 2, 0, 2 * Math.PI);
-          ctx.fill();
-        });
-        
-        // --- SIGNAL EXTRACTION ---
-        const leftEAR = getEAR(landmarks, LEFT_EYE);
-        const rightEAR = getEAR(landmarks, RIGHT_EYE);
-        const ear = (leftEAR + rightEAR) / 2.0;
-        const mar = getMAR(landmarks, MOUTH);
-        const pitch = getHeadPitch(landmarks);
+    const now = Date.now();
 
-        // Append to buffer
-        bufferRef.current.push({ timestamp: now, ear, mar, pitch });
+    if (results.multiFaceLandmarks?.length > 0) {
+      const lm = results.multiFaceLandmarks[0];
 
-        // Maintain 60s window
-        while (bufferRef.current.length > 0 && now - bufferRef.current[0].timestamp > 60000) {
-          bufferRef.current.shift();
-        }
+      // Landmark overlay
+      ctx.fillStyle = '#06b6d4';
+      LEFT_EYE.concat(RIGHT_EYE).forEach(i => {
+        ctx.beginPath();
+        ctx.arc(lm[i].x * canvas.width, lm[i].y * canvas.height, 1.5, 0, 2 * Math.PI);
+        ctx.fill();
+      });
+      ctx.fillStyle = '#fbbf24';
+      MOUTH.forEach(i => {
+        ctx.beginPath();
+        ctx.arc(lm[i].x * canvas.width, lm[i].y * canvas.height, 2, 0, 2 * Math.PI);
+        ctx.fill();
+      });
 
-        // --- BLINK DETECTION ---
-        const EAR_THRESHOLD = mode === 'driving' ? 0.24 : 0.22;
-        if (ear < EAR_THRESHOLD) {
-          if (!isEyeClosedRef.current) {
-            isEyeClosedRef.current = true;
-            // Record this blink timestamp for rolling-window counting
-            blinkTimestampsRef.current.push(now);
-          }
-        } else {
-          isEyeClosedRef.current = false;
-        }
+      const cfg = getModeConfig(mode);
+      const rawEAR = (getEAR(lm, LEFT_EYE) + getEAR(lm, RIGHT_EYE)) / 2;
+      const rawMAR = getMAR(lm, MOUTH);
+      const { pitch, yaw } = getHeadPose(lm);
 
-        // --- YAWN DETECTION ---
-        const MAR_THRESHOLD = 0.5;
-        if (mar > MAR_THRESHOLD) {
-          if (!isYawningRef.current) {
-            isYawningRef.current = true;
-            // Record this yawn timestamp for rolling-window counting
-            yawnTimestampsRef.current.push(now);
-          }
-        } else {
-          isYawningRef.current = false;
-        }
+      const { smoothedEAR, smoothedMAR } = smoother.current.update(rawEAR, rawMAR);
 
-        // --- HEAD NOD DETECTION ---
-        if (basePitchRef.current === null) {
-          basePitchRef.current = pitch;
-        } else {
-          basePitchRef.current = basePitchRef.current * 0.99 + pitch * 0.01;
-        }
-
-        const pitchDiff = pitch - basePitchRef.current;
-        if (pitchDiff > 0.05) {
-          if (!isNoddingRef.current) {
-            isNoddingRef.current = true;
-            nodTimestampsRef.current.push(now);
-          }
-        } else {
-          isNoddingRef.current = false;
-        }
-
-        setState(prev => ({ ...prev, faceDetected: true }));
-      } else {
-        setState(prev => ({ ...prev, faceDetected: false }));
+      // Rolling EAR buffer
+      bufferRef.current.push({ timestamp: now, ear: smoothedEAR });
+      while (bufferRef.current[0] && now - bufferRef.current[0].timestamp > 60000) {
+        bufferRef.current.shift();
       }
-      ctx.restore();
+
+      // Blink detection
+      if (smoothedEAR < cfg.earThreshold) {
+        if (!isEyeClosedRef.current) {
+          isEyeClosedRef.current = true;
+          blinkTimestampsRef.current.push(now);
+        }
+      } else {
+        isEyeClosedRef.current = false;
+      }
+
+      // Yawn state machine
+      const yawnFired = yawnDet.current.update(smoothedMAR, now);
+      if (yawnFired) yawnTimestampsRef.current.push(now);
+
+      // Posture
+      postureSnap.current = postureDet.current.update(pitch, yaw, now);
+
+      setState(prev => ({ ...prev, faceDetected: true }));
+    } else {
+      setState(prev => ({ ...prev, faceDetected: false }));
     }
+
+    ctx.restore();
   }, [mode]);
 
-  // Compute metrics loop (runs every 1s)
+  // ── 1 Hz metrics loop ─────────────────────────────────────────────────────
   useEffect(() => {
-    const interval = setInterval(() => {
+    const iv = setInterval(() => {
       const now = Date.now();
-      const buffer = bufferRef.current;
-      
-      let perclos = 0;
-      let score = 0;
-      let reason = 'Maintaining focus.';
-      let yawnCount = 0;
-      let nodCount = 0;
-      let blinkRate = 0;
 
-      if (!isDemoMode) {
-        const WINDOW = 60000; // 60-second rolling window
-
-        // Prune all timestamp arrays to the last 60s
-        blinkTimestampsRef.current = blinkTimestampsRef.current.filter(t => now - t <= WINDOW);
-        yawnTimestampsRef.current  = yawnTimestampsRef.current.filter(t => now - t <= WINDOW);
-        nodTimestampsRef.current   = nodTimestampsRef.current.filter(t => now - t <= WINDOW);
-
-        if (buffer.length > 10) {
-          const windowMs = now - (buffer[0]?.timestamp ?? now);
-          const EAR_THRESHOLD = mode === 'driving' ? 0.24 : 0.22;
-
-          // PERCLOS: % of frames in window where eyes were closed
-          const closedFrames = buffer.filter(f => f.ear < EAR_THRESHOLD).length;
-          perclos = (closedFrames / buffer.length) * 100;
-
-          // Blink rate: blinks in last 60s → extrapolate to per-minute
-          const recentBlinks = blinkTimestampsRef.current.length;
-          const effectiveWindowMin = Math.max(windowMs, 5000) / 60000;
-          blinkRate = clamp(Math.round(recentBlinks / effectiveWindowMin), 0, 60);
-
-          // Yawn count: distinct yawn events in the last 60s
-          yawnCount = yawnTimestampsRef.current.length;
-
-          // Head nod count: distinct nods in the last 60s
-          nodCount = nodTimestampsRef.current.length;
-
-          // SCORING ENGINE
-          let scoreAcc = 0;
-          if (perclos > 30) { scoreAcc += 40; reason = 'High eye closure duration detected.'; }
-          else if (perclos > 20) { scoreAcc += 20; reason = 'Frequent eye closures detected.'; }
-
-          if (yawnCount >= 3) { scoreAcc += 25; reason = 'Repeated yawning detected.'; }
-          else if (yawnCount >= 1) { scoreAcc += 12; reason = 'Yawning detected.'; }
-
-          if (nodCount >= 2) { scoreAcc += 20; reason = 'Repeated head nodding detected.'; }
-          else if (nodCount >= 1) { scoreAcc += 10; reason = 'Head nodding detected.'; }
-
-          if (blinkRate < 5 || blinkRate > 30) { scoreAcc += 10; reason = scoreAcc === 10 ? 'Abnormal blink rate.' : reason; }
-
-          if (mode === 'driving') scoreAcc = Math.round(scoreAcc * 1.2);
-
-          score = clamp(scoreAcc, 0, 100);
-          if (score === 0) reason = 'Focus looks good.';
-        }
-      } else {
-        // --- DEMO MODE INJECTION ---
-        if (demoStartTimeRef.current === 0) demoStartTimeRef.current = now;
-        const elapsed = (now - demoStartTimeRef.current) / 1000; // seconds
-        
-        // Escalate over 30 seconds
-        const progress = clamp(elapsed / 30, 0, 1);
-        
-        score = Math.round(progress * 85);
-        perclos = progress * 45;
-        blinkRate = 15 - (progress * 10);
-        yawnCount = progress > 0.5 ? 2 : 0;
-        nodCount = progress > 0.8 ? 1 : 0;
-        
-        if (score > 75) reason = 'High PERCLOS and head nodding (DEMO)';
-        else if (score > 50) reason = 'Yawning and prolonged blinks (DEMO)';
-        else if (score > 25) reason = 'Slight increase in eye closure (DEMO)';
-        else reason = 'Monitoring baseline... (DEMO)';
+      // ── Demo mode ────────────────────────────────────────────────────────
+      if (isDemoMode) {
+        if (demoStartRef.current === 0) demoStartRef.current = now;
+        const progress = clamp((now - demoStartRef.current) / 1000 / 40, 0, 1);
+        const score = Math.round(progress * 88);
+        const yawnCount = progress > 0.4 ? Math.floor(progress * 5) : 0;
+        const nodCount = progress > 0.7 ? 3 : 0;
+        const postureState: PostureState =
+          progress > 0.75 ? 'nodding' :
+          progress > 0.5  ? 'sustained_droop' :
+          progress > 0.3  ? 'slight_droop' : 'stable';
+        const level =
+          score >= 76 ? 'high_risk' : score >= 51 ? 'moderate' :
+          score >= 26 ? 'mild' : 'focused';
+        let reason = 'Monitoring baseline... (DEMO)';
+        if (score > 70) reason = 'Repeated yawning and head nodding detected (DEMO)';
+        else if (score > 50) reason = 'Sustained eye closure and yawning observed (DEMO)';
+        else if (score > 25) reason = 'Slight increase in eye closure detected (DEMO)';
+        setState(prev => ({
+          ...prev,
+          metrics: {
+            score, level, reason, postureState,
+            perclos: Math.round(progress * 48),
+            blinkRate: Math.round(15 - progress * 10),
+            yawnCount, headNodCount: nodCount,
+            postureDeviation: progress * 0.15,
+            headPitch: 0.4 + progress * 0.1, headYaw: 0,
+            debug: {
+              yawnState: yawnCount > 0 ? 'confirmed' : 'closed',
+              yawnDuration: 0, yawnPeak: yawnCount > 0 ? 0.7 : 0,
+              smoothedEAR: 0.3 - progress * 0.1, smoothedMAR: 0,
+              baselinePitch: 0.4, nodCount,
+            },
+          },
+        }));
+        return;
       }
 
-      let level: FatigueMetrics['level'] = 'focused';
-      if (score >= 76) level = 'high_risk';
-      else if (score >= 51) level = 'moderate';
-      else if (score >= 26) level = 'mild';
+      // ── Real mode ─────────────────────────────────────────────────────────
+      if (document.hidden) return;
+
+      const WINDOW = 60000;
+      blinkTimestampsRef.current = blinkTimestampsRef.current.filter(t => now - t <= WINDOW);
+      yawnTimestampsRef.current  = yawnTimestampsRef.current.filter(t => now - t <= WINDOW);
+
+      const buffer = bufferRef.current;
+      if (buffer.length < 10) return;
+
+      const cfg = getModeConfig(mode);
+      const windowMs = now - buffer[0].timestamp;
+
+      // PERCLOS
+      const closedFrames = buffer.filter(f => f.ear < cfg.earThreshold).length;
+      const perclos = (closedFrames / buffer.length) * 100;
+
+      // Blink rate (per minute)
+      const effectiveWindowMin = Math.max(windowMs, 5000) / 60000;
+      const blinkRate = clamp(
+        Math.round(blinkTimestampsRef.current.length / effectiveWindowMin), 0, 60
+      );
+
+      const yawnCount = yawnTimestampsRef.current.length;
+
+      // Posture (from snapshot)
+      const ps = postureSnap.current;
+      const nodCount = postureDet.current.getNodTimestamps().filter(t => now - t <= WINDOW).length;
+      const postureState: PostureState =
+        nodCount >= 3            ? 'nodding' :
+        ps.deviation > 0.12     ? 'sustained_droop' :
+        ps.deviation > 0.06     ? 'slight_droop' :
+        'stable';
+
+      // Scoring
+      const cfg2 = getModeConfig(mode);
+      let scoreAcc = 0;
+      let reason = cfg2.reasons.ok;
+
+      if (perclos > cfg.perclosHigh) {
+        scoreAcc += 40; reason = cfg.reasons.perclosHigh;
+      } else if (perclos > cfg.perclosWarn) {
+        scoreAcc += 20; reason = cfg.reasons.perclosWarn;
+      }
+      if (yawnCount >= cfg.yawnHigh) {
+        scoreAcc += 25; reason = cfg.reasons.yawnHigh;
+      } else if (yawnCount >= cfg.yawnWarn) {
+        scoreAcc += 12; reason = cfg.reasons.yawnWarn;
+      }
+      if (postureState === 'nodding') {
+        scoreAcc += 20; reason = cfg.reasons.nod;
+      } else if (postureState === 'sustained_droop') {
+        scoreAcc += 12; reason = cfg.reasons.droopSustained;
+      } else if (postureState === 'slight_droop') {
+        scoreAcc += 5; if (scoreAcc === 5) reason = cfg.reasons.droopSlight;
+      }
+      if (blinkRate > 0 && (blinkRate < 5 || blinkRate > 30)) {
+        scoreAcc += 10; if (scoreAcc === 10) reason = cfg.reasons.blinkAbnormal;
+      }
+
+      scoreAcc = Math.round(scoreAcc * cfg.scoreMultiplier);
+      const score = clamp(scoreAcc, 0, 100);
+      if (score === 0) reason = cfg.reasons.ok;
+
+      const level =
+        score >= 76 ? 'high_risk' : score >= 51 ? 'moderate' :
+        score >= 26 ? 'mild' : 'focused';
+
+      const yawnDebug = yawnDet.current.getDebugInfo(now);
 
       setState(prev => ({
         ...prev,
         metrics: {
-          score,
-          level,
-          perclos: Math.round(perclos),
-          blinkRate: Math.round(blinkRate),
-          yawnCount,
-          headNodCount: nodCount,
-          reason
-        }
+          score, level, perclos: Math.round(perclos), blinkRate,
+          yawnCount, headNodCount: nodCount, reason,
+          postureState, postureDeviation: ps.deviation,
+          headPitch: ps.currentPitch, headYaw: ps.yaw,
+          debug: {
+            yawnState: yawnDebug.state,
+            yawnDuration: yawnDebug.duration,
+            yawnPeak: yawnDebug.peak,
+            smoothedEAR: smoother.current.getEAR(),
+            smoothedMAR: smoother.current.getMAR(),
+            baselinePitch: ps.baselinePitch,
+            nodCount,
+          },
+        },
       }));
-
     }, 1000);
 
-    return () => clearInterval(interval);
+    return () => clearInterval(iv);
   }, [mode, isDemoMode]);
 
-  // MediaPipe Initialization
+  // ── MediaPipe init ────────────────────────────────────────────────────────
   useEffect(() => {
     let stream: MediaStream | null = null;
     let isMounted = true;
-    let animationId: number;
+    let animId: number;
 
-    async function initMediaPipe() {
+    async function init() {
       try {
         const faceMesh = new FaceMesh({
-          locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`
+          locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${f}`,
         });
-
         faceMesh.setOptions({
-          maxNumFaces: 1,
-          refineLandmarks: true,
-          minDetectionConfidence: 0.5,
-          minTrackingConfidence: 0.5
+          maxNumFaces: 1, refineLandmarks: true,
+          minDetectionConfidence: 0.5, minTrackingConfidence: 0.5,
         });
-
         faceMesh.onResults(processFrame);
 
-        stream = await navigator.mediaDevices.getUserMedia({ 
-          video: { width: 640, height: 480, facingMode: 'user' } 
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: 640, height: 480, facingMode: 'user' },
         });
 
         if (videoRef.current && isMounted) {
@@ -291,37 +330,30 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
           videoRef.current.play();
 
           const tick = async () => {
-            if (videoRef.current && videoRef.current.readyState >= 2) {
+            if (!document.hidden && videoRef.current?.readyState >= 2) {
               await faceMesh.send({ image: videoRef.current });
             }
-            if (isMounted) animationId = requestAnimationFrame(tick);
+            if (isMounted) animId = requestAnimationFrame(tick);
           };
           tick();
           setState(prev => ({ ...prev, isReady: true }));
         }
       } catch (err) {
-        console.error("Failed to initialize webcam or MediaPipe:", err);
+        console.error('MediaPipe / webcam init failed:', err);
       }
     }
 
-    initMediaPipe();
-
+    init();
     return () => {
       isMounted = false;
-      if (animationId) cancelAnimationFrame(animationId);
-      if (stream) stream.getTracks().forEach(t => t.stop());
-      // Reset demo time on unmount
-      demoStartTimeRef.current = 0;
+      if (animId) cancelAnimationFrame(animId);
+      stream?.getTracks().forEach(t => t.stop());
     };
   }, [processFrame]);
 
-  // Reset demo mode timer if toggled
+  // Demo timer reset
   useEffect(() => {
-    if (!isDemoMode) {
-      demoStartTimeRef.current = 0;
-    } else {
-      demoStartTimeRef.current = Date.now();
-    }
+    demoStartRef.current = isDemoMode ? Date.now() : 0;
   }, [isDemoMode]);
 
   return { videoRef, canvasRef, state };

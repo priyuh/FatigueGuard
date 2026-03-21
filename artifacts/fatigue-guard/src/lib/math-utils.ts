@@ -1,7 +1,3 @@
-/**
- * Core mathematical and signal processing utilities for Fatigue Engine
- */
-
 export interface Point3D {
   x: number;
   y: number;
@@ -14,59 +10,65 @@ export function clamp(value: number, min: number, max: number): number {
 
 export function getDistance(p1: Point3D, p2: Point3D): number {
   return Math.sqrt(
-    Math.pow(p1.x - p2.x, 2) +
-    Math.pow(p1.y - p2.y, 2) +
-    Math.pow(p1.z - p2.z, 2)
+    (p1.x - p2.x) ** 2 +
+    (p1.y - p2.y) ** 2 +
+    (p1.z - p2.z) ** 2
   );
 }
 
-/**
- * Eye Aspect Ratio (EAR)
- * Calculates the openness of an eye based on 6 landmarks.
- */
+export function ema(prev: number, next: number, alpha: number): number {
+  return alpha * next + (1 - alpha) * prev;
+}
+
+export function rollingAverage(values: number[]): number {
+  if (values.length === 0) return 0;
+  return values.reduce((a, b) => a + b, 0) / values.length;
+}
+
 export function getEAR(landmarks: Point3D[], indices: number[]): number {
-  const p1 = landmarks[indices[0]];
-  const p2 = landmarks[indices[1]];
-  const p3 = landmarks[indices[2]];
-  const p4 = landmarks[indices[3]];
-  const p5 = landmarks[indices[4]];
-  const p6 = landmarks[indices[5]];
-
-  const v1 = getDistance(p2, p6);
-  const v2 = getDistance(p3, p5);
-  const h = getDistance(p1, p4);
-
-  // Avoid division by zero
+  const [i0, i1, i2, i3, i4, i5] = indices;
+  const v1 = getDistance(landmarks[i1], landmarks[i5]);
+  const v2 = getDistance(landmarks[i2], landmarks[i4]);
+  const h  = getDistance(landmarks[i0], landmarks[i3]);
   if (h === 0) return 0;
   return (v1 + v2) / (2.0 * h);
 }
 
-/**
- * Mouth Aspect Ratio (MAR)
- * Calculates how open the mouth is to detect yawning.
- */
 export function getMAR(landmarks: Point3D[], indices: number[]): number {
-  const topLip = landmarks[indices[0]];
-  const bottomLip = landmarks[indices[1]];
-  const leftCorner = landmarks[indices[2]];
-  const rightCorner = landmarks[indices[3]];
-
-  const v = getDistance(topLip, bottomLip);
-  const h = getDistance(leftCorner, rightCorner);
-
+  const [topIdx, botIdx, leftIdx, rightIdx] = indices;
+  const v = getDistance(landmarks[topIdx], landmarks[botIdx]);
+  const h = getDistance(landmarks[leftIdx], landmarks[rightIdx]);
   if (h === 0) return 0;
   return v / h;
 }
 
-/**
- * Head Pitch Estimation
- * Extremely simplified estimation based on nose tip vs eye center vertical distance.
- */
-export function getHeadPitch(landmarks: Point3D[]): number {
-  const noseTip = landmarks[1];
-  const noseTop = landmarks[4]; // Between eyes
-  
-  // Return the normalized vertical distance
-  // A negative or rapidly dropping value indicates head nodding down
-  return noseTip.y - noseTop.y;
+export interface HeadPose {
+  pitch: number;
+  yaw: number;
+}
+
+export function getHeadPose(landmarks: Point3D[]): HeadPose {
+  const noseTip  = landmarks[4];
+  const leftEye  = landmarks[33];
+  const rightEye = landmarks[263];
+  const chin     = landmarks[152];
+  const leftCheek  = landmarks[234];
+  const rightCheek = landmarks[454];
+
+  const eyeMidX = (leftEye.x + rightEye.x) / 2;
+  const eyeMidY = (leftEye.y + rightEye.y) / 2;
+
+  const faceHeight = chin.y - eyeMidY;
+  const pitch = faceHeight > 0
+    ? (noseTip.y - eyeMidY) / faceHeight
+    : 0;
+
+  const faceWidth = rightCheek.x - leftCheek.x;
+  const leftHalf  = noseTip.x - leftCheek.x;
+  const rightHalf = rightCheek.x - noseTip.x;
+  const yaw = faceWidth > 0
+    ? (rightHalf - leftHalf) / faceWidth
+    : 0;
+
+  return { pitch, yaw };
 }

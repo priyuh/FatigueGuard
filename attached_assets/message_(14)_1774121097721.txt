@@ -1,0 +1,237 @@
+Improve the existing FatigueGuard project by fixing the following real issues in the current implementation. Do not rebuild from scratch unless necessary. Update the current codebase so these behaviors actually work end-to-end.
+
+Main problems to fix:
+
+1. Background tab / inactive tab behavior
+Right now the monitoring appears to work only when the tab is active. Add proper tab visibility handling:
+- Detect when the browser tab becomes hidden or inactive using the Page Visibility API
+- When the tab is hidden, do NOT continue pretending analysis is running normally
+- Show a clear monitoring state badge in the UI:
+  - Active Monitoring
+  - Paused: Tab Inactive
+- Pause or degrade analysis intentionally when the tab is hidden
+- Do not let hidden-tab time corrupt fatigue analytics
+- On resume, continue cleanly without giant spikes or broken timing
+- Add a small note in the UI explaining that background monitoring is limited by browser behavior
+- If feasible, keep lightweight timers alive, but do not rely on background tabs for real-time webcam analysis
+
+2. Better Study Mode vs Work Mode differentiation
+Right now modes should do more than slightly change thresholds. Implement meaningful mode-specific behavior.
+
+Study Mode should emphasize:
+- focus session support
+- concentration and retention
+- study-friendly break suggestions
+- distraction / drift awareness
+
+Add these features to Study Mode:
+- focus sprint timer presets such as 25, 45, and 60 minute sessions
+- retention risk messaging when fatigue rises, such as:
+  - “Learning effectiveness may be dropping”
+  - “Take a break before continuing memory-heavy work”
+- stronger sensitivity to sustained visual fatigue and gaze drift
+- study-specific recommendations such as:
+  - switch from reading to verbal review
+  - take a short walk
+  - reset posture before next study block
+
+Work Mode should emphasize:
+- productivity
+- meeting fatigue
+- burnout prevention
+- task switching recommendations
+
+Add these features to Work Mode:
+- meeting fatigue style messaging when user shows prolonged screen engagement with fatigue
+- productivity slump messaging such as:
+  - “Performance dip likely”
+- task-switch suggestions such as:
+  - “Consider switching from deep work to lighter admin tasks”
+- break timing suggestions based on trend
+- work-oriented language and recommendations
+
+Driving Mode can remain more sensitive and safety-oriented, but keep it simple and clean.
+
+Make mode selection actually affect:
+- thresholds
+- recommendation text
+- certain derived metrics
+- explanation panel text
+- fatigue interpretation
+
+3. Fix false-positive yawn detection
+Right now opening and closing the mouth is being counted as a yawn too easily. Replace the current naive yawn detection with a state-based temporal detector.
+
+Implement a yawn event state machine:
+- mouth_closed
+- mouth_open_candidate
+- confirmed_yawn
+- cooldown
+
+Use better yawn rules:
+- mouth must exceed an openness threshold
+- it must remain above threshold for a minimum duration such as 1.2 to 1.8 seconds
+- require a sufficiently high peak openness
+- optionally use supporting evidence such as slight eye narrowing or head tilt
+- use a cooldown after a confirmed yawn so one yawn is not counted multiple times
+- short mouth opens should be classified as normal mouth movement, not yawns
+
+Add debugging fields so the UI or logs can show:
+- current mouth event state
+- mouth open duration
+- peak mouth openness
+- last confirmed yawn time
+
+Only confirmed yawns should meaningfully affect fatigue score.
+
+4. Fix head posture / head stability logic
+Right now the app is always saying “stable posture” and not updating correctly. Replace the current posture logic with actual dynamic head posture analysis.
+
+Implement better head posture detection using facial landmarks and head pose:
+- compute head pitch, yaw, and optionally roll over time
+- maintain a rolling baseline or calibration for neutral posture
+- detect posture relative to baseline, not just absolute angles
+- classify posture into states such as:
+  - stable posture
+  - slight forward droop
+  - sustained downward head tilt
+  - frequent nodding
+  - posture instability
+
+Add time-based posture logic:
+- do not update based on one frame only
+- use a rolling window
+- distinguish:
+  - temporary movement
+  - sustained slouch/droop
+  - repeated nodding events
+- posture status should update live and visibly when the user changes head position
+
+Implement a better head nod detector:
+- detect repeated downward-then-upward pitch motion
+- require minimum amplitude and timing constraints
+- avoid false positives from small normal movements
+
+Add posture-related metrics:
+- current pitch/yaw
+- baseline pitch
+- posture deviation
+- nod count in rolling window
+- posture state
+- posture confidence if reasonable
+
+Make posture affect both:
+- explanation panel
+- fatigue score when sustained downward tilt or nodding is detected
+
+5. Improve signal quality and smoothing
+The app should not react wildly to single-frame noise.
+
+Add smoothing / temporal filtering for:
+- eye openness
+- mouth openness
+- head pitch and yaw
+- posture state transitions
+
+Use rolling averages or exponential smoothing where appropriate.
+Make status changes feel stable but still responsive.
+
+6. Update fatigue scoring to use the improved logic
+Revise the fatigue scorer so it properly uses:
+- confirmed yawns only
+- improved posture states
+- nodding events
+- hidden-tab paused state
+- mode-specific interpretations
+- explanation text that matches the actual dominant cause
+
+Examples:
+- high eye closure percentage detected
+- repeated confirmed yawns observed
+- sustained downward head posture detected
+- frequent nodding suggests fatigue
+- fatigue trend increasing during this work session
+- learning effectiveness may be decreasing in study mode
+
+7. Improve the UI so these fixes are visible
+Update the dashboard to clearly show:
+- monitoring state badge: active or paused
+- mode-specific cards or labels
+- posture state card that actually updates live
+- mouth event state for debugging in developer mode
+- better explanation panel
+- session timer / focus sprint in study mode
+- mode-aware recommendation panel
+- clear distinction between normal mouth movement and confirmed yawns in dev mode
+
+8. Add or improve developer/demo mode
+Keep a developer mode that can simulate:
+- confirmed yawns
+- posture droop
+- head nodding
+- fatigue trend increases
+- tab inactive state if possible
+
+This is important for hackathon demos if live detection is inconsistent.
+
+9. Logging and debugging support
+Add console logs or a small debug panel for:
+- current mode
+- visibility state
+- yawn state
+- mouth duration
+- confirmed yawn count
+- head pitch/yaw
+- posture state
+- nod events
+- fatigue score inputs
+
+Make debugging optional and hidden behind a dev toggle.
+
+10. Code quality requirements
+- Refactor the existing code cleanly instead of patching everything messily
+- Keep modules separate and readable
+- Update any relevant backend or frontend files
+- Ensure the app still runs end-to-end
+- Fix broken imports and wiring if needed
+- Do not leave placeholder code
+- Prefer reliable working logic over overengineered ML
+
+Implementation expectations:
+- make the webcam pipeline still run smoothly
+- ensure the dashboard updates live
+- ensure posture state genuinely changes when head position changes
+- ensure quick mouth opening no longer counts as yawns
+- ensure hidden tabs are handled intentionally, not accidentally
+- ensure study mode and work mode genuinely feel different
+
+Suggested areas to update:
+- visibility handling / monitoring controller
+- signal extraction
+- yawn detector
+- posture analyzer
+- nod detector
+- fatigue scorer
+- recommendation engine
+- mode configuration
+- UI cards / badges / debug panel
+- README with the new logic explanation
+
+Also update the README to explain:
+- how hidden tab handling works
+- how yawn detection is now state-based
+- how posture analysis works
+- how study mode differs from work mode
+- privacy and browser limitations
+
+Important constraints:
+- Keep this Replit-compatible
+- Prefer rule-based logic and temporal heuristics
+- Do not add unnecessary heavy dependencies
+- Make the MVP more reliable and more demo-ready
+
+After implementing, provide:
+- updated file structure
+- summary of what changed
+- setup/run instructions
+- any calibration steps for posture baseline if used
