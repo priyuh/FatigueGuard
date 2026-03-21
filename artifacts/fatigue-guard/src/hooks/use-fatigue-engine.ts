@@ -52,10 +52,11 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
 
   // Rolling buffer for 60 seconds
   const bufferRef = useRef<FrameData[]>([]);
-  const lastBlinkRef = useRef<number>(0);
-  const blinkCountRef = useRef<number>(0);
+  // Timestamped arrays for rolling-window counting
+  const blinkTimestampsRef = useRef<number[]>([]);
+  const yawnTimestampsRef = useRef<number[]>([]);
+  const nodTimestampsRef = useRef<number[]>([]);
   const isEyeClosedRef = useRef<boolean>(false);
-  const lastYawnRef = useRef<number>(0);
   const isYawningRef = useRef<boolean>(false);
   const basePitchRef = useRef<number | null>(null);
   const isNoddingRef = useRef<boolean>(false);
@@ -115,8 +116,8 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
         if (ear < EAR_THRESHOLD) {
           if (!isEyeClosedRef.current) {
             isEyeClosedRef.current = true;
-            blinkCountRef.current += 1;
-            lastBlinkRef.current = now;
+            // Record this blink timestamp for rolling-window counting
+            blinkTimestampsRef.current.push(now);
           }
         } else {
           isEyeClosedRef.current = false;
@@ -125,9 +126,10 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
         // --- YAWN DETECTION ---
         const MAR_THRESHOLD = 0.5;
         if (mar > MAR_THRESHOLD) {
-          if (!isYawningRef.current && (now - lastYawnRef.current > 3000)) {
+          if (!isYawningRef.current) {
             isYawningRef.current = true;
-            lastYawnRef.current = now;
+            // Record this yawn timestamp for rolling-window counting
+            yawnTimestampsRef.current.push(now);
           }
         } else {
           isYawningRef.current = false;
@@ -137,14 +139,14 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
         if (basePitchRef.current === null) {
           basePitchRef.current = pitch;
         } else {
-          // Slowly adjust baseline
           basePitchRef.current = basePitchRef.current * 0.99 + pitch * 0.01;
         }
-        
+
         const pitchDiff = pitch - basePitchRef.current;
-        if (pitchDiff > 0.05) { // Head dropping significantly
+        if (pitchDiff > 0.05) {
           if (!isNoddingRef.current) {
             isNoddingRef.current = true;
+            nodTimestampsRef.current.push(now);
           }
         } else {
           isNoddingRef.current = false;
@@ -172,36 +174,48 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
       let blinkRate = 0;
 
       if (!isDemoMode) {
-        if (buffer.length > 30) {
+        const WINDOW = 60000; // 60-second rolling window
+
+        // Prune all timestamp arrays to the last 60s
+        blinkTimestampsRef.current = blinkTimestampsRef.current.filter(t => now - t <= WINDOW);
+        yawnTimestampsRef.current  = yawnTimestampsRef.current.filter(t => now - t <= WINDOW);
+        nodTimestampsRef.current   = nodTimestampsRef.current.filter(t => now - t <= WINDOW);
+
+        if (buffer.length > 10) {
+          const windowMs = now - (buffer[0]?.timestamp ?? now);
           const EAR_THRESHOLD = mode === 'driving' ? 0.24 : 0.22;
+
+          // PERCLOS: % of frames in window where eyes were closed
           const closedFrames = buffer.filter(f => f.ear < EAR_THRESHOLD).length;
           perclos = (closedFrames / buffer.length) * 100;
-          
-          yawnCount = buffer.filter(f => f.mar > 0.5).length > 20 ? 1 : 0; 
-          // More robust yawn count over window (simplification for UI)
-          // We rely on lastYawnRef for count logic over time, but for the UI let's fake a count based on recent memory
-          const recentYawns = (now - lastYawnRef.current < 60000) && lastYawnRef.current !== 0 ? 1 : 0;
-          
-          // Extrapolate blinks to per minute
-          // Since window is max 60s, blinkCountRef is total in session. We should track blinks strictly in the buffer.
-          // Simplification:
-          blinkRate = Math.floor(blinkCountRef.current * (60000 / Math.max(10000, now - buffer[0]?.timestamp || 10000)));
-          if (blinkRate > 40) blinkRate = 40; // clamp insane values
 
-          nodCount = isNoddingRef.current ? 1 : 0; // simplified
+          // Blink rate: blinks in last 60s → extrapolate to per-minute
+          const recentBlinks = blinkTimestampsRef.current.length;
+          const effectiveWindowMin = Math.max(windowMs, 5000) / 60000;
+          blinkRate = clamp(Math.round(recentBlinks / effectiveWindowMin), 0, 60);
+
+          // Yawn count: distinct yawn events in the last 60s
+          yawnCount = yawnTimestampsRef.current.length;
+
+          // Head nod count: distinct nods in the last 60s
+          nodCount = nodTimestampsRef.current.length;
 
           // SCORING ENGINE
           let scoreAcc = 0;
           if (perclos > 30) { scoreAcc += 40; reason = 'High eye closure duration detected.'; }
           else if (perclos > 20) { scoreAcc += 20; reason = 'Frequent eye closures detected.'; }
 
-          if (recentYawns > 0) { scoreAcc += 20; reason = 'Yawning detected.'; }
-          if (nodCount > 0) { scoreAcc += 15; reason = 'Head nodding detected.'; }
-          if (blinkRate < 5 || blinkRate > 30) { scoreAcc += 10; reason = 'Abnormal blink rate.'; }
+          if (yawnCount >= 3) { scoreAcc += 25; reason = 'Repeated yawning detected.'; }
+          else if (yawnCount >= 1) { scoreAcc += 12; reason = 'Yawning detected.'; }
 
-          if (mode === 'driving') scoreAcc *= 1.2; // Stricter for driving
+          if (nodCount >= 2) { scoreAcc += 20; reason = 'Repeated head nodding detected.'; }
+          else if (nodCount >= 1) { scoreAcc += 10; reason = 'Head nodding detected.'; }
 
-          score = clamp(Math.round(scoreAcc), 0, 100);
+          if (blinkRate < 5 || blinkRate > 30) { scoreAcc += 10; reason = scoreAcc === 10 ? 'Abnormal blink rate.' : reason; }
+
+          if (mode === 'driving') scoreAcc = Math.round(scoreAcc * 1.2);
+
+          score = clamp(scoreAcc, 0, 100);
           if (score === 0) reason = 'Focus looks good.';
         }
       } else {

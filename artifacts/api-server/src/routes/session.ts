@@ -13,7 +13,13 @@ import {
 const router: IRouter = Router();
 
 router.post("/session/events", async (req, res): Promise<void> => {
-  const parsed = SaveSessionEventBody.safeParse(req.body);
+  // Coerce timestamp string → Date before Zod validation
+  const rawBody = { ...req.body };
+  if (typeof rawBody.timestamp === 'string') {
+    rawBody.timestamp = new Date(rawBody.timestamp);
+  }
+
+  const parsed = SaveSessionEventBody.safeParse(rawBody);
   if (!parsed.success) {
     req.log.warn({ errors: parsed.error.message }, "Invalid session event body");
     res.status(400).json({ error: parsed.error.message });
