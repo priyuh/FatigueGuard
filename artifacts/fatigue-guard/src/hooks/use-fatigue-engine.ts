@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { FaceMesh, Results } from '@mediapipe/face_mesh';
 import { getEAR, getMAR, getHeadPose, clamp } from '@/lib/math-utils';
-import { YawnDetector, PostureAnalyzer, PostureDebugInfo, SignalSmoother } from '@/lib/detectors';
+import {
+  YawnDetector, PostureAnalyzer, PostureDebugInfo, SignalSmoother,
+  PostureState, LateralState, MovementState,
+} from '@/lib/detectors';
 import { OperatingMode, getModeConfig } from '@/lib/mode-config';
 import { monitoringController } from '@/lib/monitoring-controller';
 
-export type { OperatingMode };
-export type PostureState = 'stable' | 'slight_droop' | 'sustained_droop' | 'nodding' | 'instability';
+export type { OperatingMode, PostureState, LateralState, MovementState };
 
 export interface FatigueMetrics {
   score: number;
@@ -16,7 +18,10 @@ export interface FatigueMetrics {
   yawnCount: number;
   headNodCount: number;
   reason: string;
-  postureState: PostureState;
+  // ── Head analysis (three separate states) ──────────────────────────────
+  postureState: PostureState;    // pitch-based: stable / slight_droop / sustained_droop
+  lateralState: LateralState;   // yaw-based: centered / turned_left / turned_right / …
+  movementState: MovementState; // event: none / nodding / side_to_side
   postureDeviation: number;
   headPitch: number;
   headYaw: number;
@@ -27,7 +32,12 @@ export interface FatigueMetrics {
     smoothedEAR: number;
     smoothedMAR: number;
     baselinePitch: number;
+    baselineYaw: number;
+    pitchDev: number;
+    yawDev: number;
     nodCount: number;
+    nodStateName: string;
+    stsCount: number;
   };
 }
 
@@ -46,11 +56,23 @@ function defaultMetrics(): FatigueMetrics {
   return {
     score: 0, level: 'focused', blinkRate: 0, perclos: 0,
     yawnCount: 0, headNodCount: 0, reason: 'Monitoring baseline...',
-    postureState: 'stable', postureDeviation: 0, headPitch: 0, headYaw: 0,
-    debug: { yawnState: 'closed', yawnDuration: 0, yawnPeak: 0,
-             smoothedEAR: 0.3, smoothedMAR: 0, baselinePitch: 0, nodCount: 0 },
+    postureState: 'stable', lateralState: 'centered', movementState: 'none',
+    postureDeviation: 0, headPitch: 0, headYaw: 0,
+    debug: {
+      yawnState: 'closed', yawnDuration: 0, yawnPeak: 0,
+      smoothedEAR: 0.3, smoothedMAR: 0,
+      baselinePitch: 0, baselineYaw: 0,
+      pitchDev: 0, yawDev: 0,
+      nodCount: 0, nodStateName: 'idle', stsCount: 0,
+    },
   };
 }
+
+const DEFAULT_POSTURE_SNAP: PostureDebugInfo = {
+  postureState: 'stable', lateralState: 'centered', movementState: 'none',
+  pitch: 0, yaw: 0, baselinePitch: 0, baselineYaw: 0,
+  pitchDev: 0, yawDev: 0, nodCount: 0, stsCount: 0, nodStateName: 'idle',
+};
 
 export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
   const videoRef  = useRef<HTMLVideoElement>(null);
@@ -73,11 +95,8 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
   const postureDet = useRef(new PostureAnalyzer());
   const smoother   = useRef(new SignalSmoother());
 
-  // Posture snapshot written every frame, read every 1 s
-  const postureSnap = useRef<PostureDebugInfo>({
-    state: 'stable', currentPitch: 0, baselinePitch: 0,
-    deviation: 0, nodCount: 0, yaw: 0,
-  });
+  // Posture snapshot — written every frame at rAF rate, read every 1 s
+  const postureSnap = useRef<PostureDebugInfo>({ ...DEFAULT_POSTURE_SNAP });
 
   // Demo
   const demoStartRef = useRef(0);
@@ -88,12 +107,12 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
       const visible = !document.hidden;
       setState(prev => ({ ...prev, isTabVisible: visible }));
       if (visible) {
-        // Flush stale data on resume to avoid metric spikes
         bufferRef.current          = [];
         blinkTimestampsRef.current = [];
         yawnTimestampsRef.current  = [];
         yawnDet.current.reset();
         postureDet.current.reset();
+        postureSnap.current = { ...DEFAULT_POSTURE_SNAP };
       }
     }
     document.addEventListener('visibilitychange', onVisibility);
@@ -131,7 +150,7 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
         ctx.fill();
       });
 
-      const cfg = getModeConfig(mode);
+      const cfg    = getModeConfig(mode);
       const rawEAR = (getEAR(lm, LEFT_EYE) + getEAR(lm, RIGHT_EYE)) / 2;
       const rawMAR = getMAR(lm, MOUTH);
       const { pitch, yaw } = getHeadPose(lm);
@@ -158,7 +177,7 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
       const yawnFired = yawnDet.current.update(smoothedMAR, now);
       if (yawnFired) yawnTimestampsRef.current.push(now);
 
-      // Posture
+      // Head analysis (runs every frame for smooth temporal detection)
       postureSnap.current = postureDet.current.update(pitch, yaw, now);
 
       setState(prev => ({ ...prev, faceDetected: true }));
@@ -174,32 +193,40 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
     const iv = setInterval(() => {
       const now = Date.now();
 
-      // ── Demo mode ────────────────────────────────────────────────────────
+      // ── Demo mode ──────────────────────────────────────────────────────────
       if (isDemoMode) {
         if (demoStartRef.current === 0) demoStartRef.current = now;
-        // 50-second demo that reaches score 100 with a slight acceleration curve
         const progress = clamp((now - demoStartRef.current) / 1000 / 50, 0, 1);
-        const score = Math.round(Math.pow(progress, 0.75) * 100);
+        const score    = Math.round(Math.pow(progress, 0.75) * 100);
         const yawnCount = progress > 0.35 ? Math.floor(progress * 6) : 0;
-        const nodCount = progress > 0.65 ? 3 : 0;
-        // Lateral (yaw) tilt added to demo at ~40% progress
-        const demoYaw = progress > 0.4 ? (progress - 0.4) * 0.3 : 0;
+        const nodCount  = progress > 0.65 ? 2 : 0;
+        const demoYaw   = progress > 0.4 ? (progress - 0.4) * 0.25 : 0;
+
         const postureState: PostureState =
-          progress > 0.65 ? 'nodding' :
-          progress > 0.45 ? 'sustained_droop' :
-          progress > 0.25 ? 'slight_droop' : 'stable';
-        const level =
-          score >= 76 ? 'high_risk' : score >= 51 ? 'moderate' :
-          score >= 26 ? 'mild' : 'focused';
+          progress > 0.65 ? 'sustained_droop' :
+          progress > 0.35 ? 'slight_droop' : 'stable';
+
+        const lateralState: LateralState =
+          progress > 0.7 ? 'sustained_right' :
+          progress > 0.5 ? 'turned_right' : 'centered';
+
+        const movementState: MovementState =
+          nodCount >= 2 ? 'nodding' :
+          progress > 0.55 && progress < 0.65 ? 'side_to_side' : 'none';
+
+        const level = score >= 76 ? 'high_risk' : score >= 51 ? 'moderate' :
+                      score >= 26 ? 'mild' : 'focused';
         let reason = 'Monitoring baseline... (DEMO)';
-        if (score >= 76)  reason = 'Repeated yawning and head nodding detected (DEMO)';
-        else if (score >= 51) reason = 'Sustained eye closure, yawning and head tilt observed (DEMO)';
-        else if (score >= 26) reason = 'Slight increase in eye closure detected (DEMO)';
+        if (score >= 76)  reason = 'Repeated head nodding and sustained droop detected (DEMO)';
+        else if (score >= 51) reason = 'Sustained eye closure and head tilt observed (DEMO)';
+        else if (score >= 26) reason = 'Slight forward head droop detected (DEMO)';
+
         setState(prev => ({
           ...prev,
           faceDetected: true,
           metrics: {
-            score, level, reason, postureState,
+            score, level, reason,
+            postureState, lateralState, movementState,
             perclos: Math.round(Math.pow(progress, 0.75) * 55),
             blinkRate: Math.round(15 - progress * 11),
             yawnCount, headNodCount: nodCount,
@@ -211,14 +238,17 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
               yawnDuration: 0, yawnPeak: yawnCount > 0 ? 0.72 : 0,
               smoothedEAR: 0.3 - Math.pow(progress, 0.75) * 0.13,
               smoothedMAR: yawnCount > 0 ? 0.55 : 0,
-              baselinePitch: 0.4, nodCount,
+              baselinePitch: 0.4, baselineYaw: 0,
+              pitchDev: progress * 0.18, yawDev: demoYaw,
+              nodCount, nodStateName: nodCount >= 2 ? 'cooldown' : 'idle',
+              stsCount: progress > 0.55 && progress < 0.65 ? 1 : 0,
             },
           },
         }));
         return;
       }
 
-      // ── Real mode ─────────────────────────────────────────────────────────
+      // ── Real mode ──────────────────────────────────────────────────────────
       if (document.hidden) return;
 
       const WINDOW = 60000;
@@ -235,7 +265,7 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
       const closedFrames = buffer.filter(f => f.ear < cfg.earThreshold).length;
       const perclos = (closedFrames / buffer.length) * 100;
 
-      // Blink rate (per minute)
+      // Blink rate
       const effectiveWindowMin = Math.max(windowMs, 5000) / 60000;
       const blinkRate = clamp(
         Math.round(blinkTimestampsRef.current.length / effectiveWindowMin), 0, 60
@@ -243,19 +273,12 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
 
       const yawnCount = yawnTimestampsRef.current.length;
 
-      // Posture (from snapshot)
+      // Posture (from per-frame snapshot)
       const ps = postureSnap.current;
-      const nodCount = postureDet.current.getNodTimestamps().filter(t => now - t <= WINDOW).length;
-      const postureState: PostureState =
-        nodCount >= 3            ? 'nodding' :
-        ps.deviation > 0.12     ? 'sustained_droop' :
-        ps.deviation > 0.06     ? 'slight_droop' :
-        'stable';
 
       // Scoring
-      const cfg2 = getModeConfig(mode);
       let scoreAcc = 0;
-      let reason = cfg2.reasons.ok;
+      let reason = cfg.reasons.ok;
 
       if (perclos > cfg.perclosHigh) {
         scoreAcc += 40; reason = cfg.reasons.perclosHigh;
@@ -267,12 +290,15 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
       } else if (yawnCount >= cfg.yawnWarn) {
         scoreAcc += 12; reason = cfg.reasons.yawnWarn;
       }
-      if (postureState === 'nodding') {
-        scoreAcc += 20; reason = cfg.reasons.nod;
-      } else if (postureState === 'sustained_droop') {
-        scoreAcc += 12; reason = cfg.reasons.droopSustained;
-      } else if (postureState === 'slight_droop') {
+      // Posture contributes based on severity (not nodding — that's movementState)
+      if (ps.postureState === 'sustained_droop') {
+        scoreAcc += 15; reason = cfg.reasons.droopSustained;
+      } else if (ps.postureState === 'slight_droop') {
         scoreAcc += 5; if (scoreAcc === 5) reason = cfg.reasons.droopSlight;
+      }
+      // Nodding (from movementState, not postureState)
+      if (ps.movementState === 'nodding') {
+        scoreAcc += 20; reason = cfg.reasons.nod;
       }
       if (blinkRate > 0 && (blinkRate < 5 || blinkRate > 30)) {
         scoreAcc += 10; if (scoreAcc === 10) reason = cfg.reasons.blinkAbnormal;
@@ -282,27 +308,36 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
       const score = clamp(scoreAcc, 0, 100);
       if (score === 0) reason = cfg.reasons.ok;
 
-      const level =
-        score >= 76 ? 'high_risk' : score >= 51 ? 'moderate' :
-        score >= 26 ? 'mild' : 'focused';
+      const level = score >= 76 ? 'high_risk' : score >= 51 ? 'moderate' :
+                    score >= 26 ? 'mild' : 'focused';
 
       const yawnDebug = yawnDet.current.getDebugInfo(now);
 
       setState(prev => ({
         ...prev,
         metrics: {
-          score, level, perclos: Math.round(perclos), blinkRate,
-          yawnCount, headNodCount: nodCount, reason,
-          postureState, postureDeviation: ps.deviation,
-          headPitch: ps.currentPitch, headYaw: ps.yaw,
+          score, level,
+          perclos: Math.round(perclos), blinkRate,
+          yawnCount, headNodCount: ps.nodCount, reason,
+          postureState:   ps.postureState,
+          lateralState:   ps.lateralState,
+          movementState:  ps.movementState,
+          postureDeviation: Math.abs(ps.pitchDev),
+          headPitch: ps.pitch,
+          headYaw:   ps.yaw,
           debug: {
-            yawnState: yawnDebug.state,
+            yawnState:    yawnDebug.state,
             yawnDuration: yawnDebug.duration,
-            yawnPeak: yawnDebug.peak,
-            smoothedEAR: smoother.current.getEAR(),
-            smoothedMAR: smoother.current.getMAR(),
+            yawnPeak:     yawnDebug.peak,
+            smoothedEAR:  smoother.current.getEAR(),
+            smoothedMAR:  smoother.current.getMAR(),
             baselinePitch: ps.baselinePitch,
-            nodCount,
+            baselineYaw:   ps.baselineYaw,
+            pitchDev:      ps.pitchDev,
+            yawDev:        ps.yawDev,
+            nodCount:      ps.nodCount,
+            nodStateName:  ps.nodStateName,
+            stsCount:      ps.stsCount,
           },
         },
       }));
@@ -361,6 +396,9 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
   // Demo timer reset
   useEffect(() => {
     demoStartRef.current = isDemoMode ? Date.now() : 0;
+    if (isDemoMode) {
+      postureSnap.current = { ...DEFAULT_POSTURE_SNAP };
+    }
   }, [isDemoMode]);
 
   return { videoRef, canvasRef, state };

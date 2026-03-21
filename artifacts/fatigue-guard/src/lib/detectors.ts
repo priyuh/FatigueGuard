@@ -1,7 +1,7 @@
-import { clamp, ema } from './math-utils';
+import { ema } from './math-utils';
 
 // ---------------------------------------------------------------------------
-// Yawn Detector — state machine with temporal constraints
+// Yawn Detector — state machine with temporal constraints (unchanged)
 // ---------------------------------------------------------------------------
 
 export type YawnState = 'closed' | 'candidate' | 'confirmed' | 'cooldown';
@@ -97,109 +97,291 @@ export class YawnDetector {
 }
 
 // ---------------------------------------------------------------------------
-// Posture Analyzer — pitch/yaw based with rolling baseline
+// Head Analyzer — three separate, independent state machines
+//
+// PostureState  = pitch-based posture classification (droop)
+// LateralState  = yaw-based lateral orientation
+// MovementState = event-based movement detection (nods, side-to-side)
 // ---------------------------------------------------------------------------
 
-export type PostureState =
-  | 'stable'
-  | 'slight_droop'
-  | 'sustained_droop'
-  | 'nodding'
-  | 'instability';
+export type PostureState  = 'stable' | 'slight_droop' | 'sustained_droop';
+export type LateralState  = 'centered' | 'turned_left' | 'turned_right' | 'sustained_left' | 'sustained_right';
+export type MovementState = 'none' | 'nodding' | 'side_to_side';
+
+type NodState = 'idle' | 'descending' | 'ascending' | 'cooldown';
+type StsPhase = 'none' | 'left_held' | 'right_held';
 
 export interface PostureDebugInfo {
-  state: PostureState;
-  currentPitch: number;
-  baselinePitch: number;
-  deviation: number;
-  nodCount: number;
+  postureState: PostureState;
+  lateralState: LateralState;
+  movementState: MovementState;
+  pitch: number;
   yaw: number;
+  baselinePitch: number;
+  baselineYaw: number;
+  pitchDev: number;
+  yawDev: number;
+  nodCount: number;
+  stsCount: number;
+  nodStateName: NodState;
 }
 
 export class PostureAnalyzer {
-  private baselinePitch: number | null = null;
-  private baselineYaw:   number | null = null;
+  // ── Signal smoothing ──────────────────────────────────────────────────────
   private smoothedPitch = 0;
   private smoothedYaw   = 0;
-  private prevSmoothedPitch = 0;
-  private pitchDirection: 'up' | 'down' | 'neutral' = 'neutral';
-  private pendingNodDown = false;
-  private nodTimestamps: number[] = [];
+  private prevPitch     = 0;
 
-  private readonly BASELINE_ALPHA  = 0.003;
   private readonly SMOOTH_ALPHA    = 0.15;
-  private readonly SLIGHT_DROOP    = 0.06;
-  private readonly SUSTAINED_DROOP = 0.12;
-  // Yaw thresholds (lateral head tilt / looking left-right)
-  private readonly YAW_SLIGHT      = 0.08;
-  private readonly YAW_SUSTAINED   = 0.16;
+  private readonly BASELINE_ALPHA  = 0.002; // very slow drift back to neutral
 
+  // ── Baseline calibration ──────────────────────────────────────────────────
+  private baselinePitch: number | null = null;
+  private baselineYaw:   number | null = null;
+
+  // ── A. Pitch droop state machine ──────────────────────────────────────────
+  // Requires sustained deviation before transitioning state.
+  private droopStartTime: number | null = null;
+  private currentPosture: PostureState = 'stable';
+
+  private readonly SLIGHT_DROOP_THR         = 0.06;
+  private readonly SUSTAINED_DROOP_THR      = 0.12;
+  private readonly SLIGHT_DROOP_DURATION_MS = 2000;  // 2 s before slight_droop
+  private readonly SUSTAINED_DROOP_DURATION_MS = 5000; // 5 s before sustained_droop
+
+  // ── B. Nod detector — proper down-then-up state machine ───────────────────
+  // A nod = pitch INCREASES (head droops) then DECREASES back (head lifts).
+  // Requires minimum amplitude + recovery + timing constraints.
+  private nodState: NodState = 'idle';
+  private nodStartPitch  = 0;   // pitch at start of descent
+  private nodPeakPitch   = 0;   // highest pitch reached (deepest nod)
+  private nodStateStart  = 0;   // timestamp of current nod state entry
+  private nodTimestamps: number[] = []; // confirmed nod events (rolling 60 s)
+
+  // Thresholds — tuned to filter out normal micro-movements:
+  private readonly NOD_MIN_VELOCITY      = 0.0025; // min pitch delta/frame to start tracking descent
+  private readonly NOD_MIN_AMPLITUDE     = 0.055;  // total downward travel required to count the valley
+  private readonly NOD_MIN_RECOVERY      = 0.040;  // upward recovery from peak required to confirm nod
+  private readonly NOD_MAX_DURATION_MS   = 3500;   // max time for the full down-then-up
+  private readonly NOD_COOLDOWN_MS       = 2000;   // cooldown after a confirmed nod
+  private readonly NOD_WINDOW_MS         = 60_000; // rolling window for nod count
+
+  // ── C. Lateral (yaw) state machine ───────────────────────────────────────
+  private latStartTime: number | null = null; // when deviation first crossed LAT_SLIGHT_THR
+  private currentLateral: LateralState = 'centered';
+
+  private readonly LAT_SLIGHT_THR           = 0.07;
+  private readonly LAT_SUSTAINED_THR        = 0.13;
+  private readonly LAT_SUSTAINED_DURATION_MS = 2500;
+
+  // ── D. Side-to-side movement detector ────────────────────────────────────
+  // Two significant side-changes within STS_WINDOW_MS = S2S event.
+  private stsPhase: StsPhase = 'none';
+  private stsCrossings: number[] = []; // timestamps of side transitions
+  private stsDisplayUntil = 0;         // show 'side_to_side' until this timestamp
+
+  private readonly STS_THRESHOLD  = 0.07;   // yaw deviation to count as "on a side"
+  private readonly STS_WINDOW_MS  = 5000;   // window for two-crossing S2S detection
+  private readonly STS_DISPLAY_MS = 3000;   // display S2S label for 3 s after detection
+
+  // ── Main update ───────────────────────────────────────────────────────────
   update(pitch: number, yaw: number, now: number): PostureDebugInfo {
+    // First frame — set baselines
     if (this.baselinePitch === null) {
-      this.baselinePitch = pitch;
-      this.baselineYaw   = yaw;
-      this.smoothedPitch = pitch;
-      this.smoothedYaw   = yaw;
+      this.baselinePitch  = pitch;
+      this.baselineYaw    = yaw;
+      this.smoothedPitch  = pitch;
+      this.smoothedYaw    = yaw;
+      this.prevPitch      = pitch;
     }
 
-    this.smoothedPitch = ema(this.smoothedPitch, pitch, this.SMOOTH_ALPHA);
-    this.smoothedYaw   = ema(this.smoothedYaw,   yaw,   this.SMOOTH_ALPHA);
+    // Smooth the raw signals
+    const prevSmoothed    = this.smoothedPitch;
+    this.smoothedPitch    = ema(this.smoothedPitch, pitch, this.SMOOTH_ALPHA);
+    this.smoothedYaw      = ema(this.smoothedYaw,   yaw,   this.SMOOTH_ALPHA);
 
-    // ── Nod detection (pitch direction reversals) ──────────────────────────
-    const pitchDelta = this.smoothedPitch - this.prevSmoothedPitch;
-    const newDir: 'up' | 'down' | 'neutral' =
-      pitchDelta >  0.005 ? 'down' :
-      pitchDelta < -0.005 ? 'up'   :
-      'neutral';
+    const pitchDelta = this.smoothedPitch - prevSmoothed; // + = head moving forward/down
+    const pitchDev   = this.smoothedPitch - this.baselinePitch;
+    const yawOffset  = this.smoothedYaw   - this.baselineYaw;
+    const yawDev     = Math.abs(yawOffset);
 
-    if (this.pitchDirection === 'down' && newDir === 'up') {
-      if (this.pendingNodDown) {
-        this.nodTimestamps.push(now);
-        this.pendingNodDown = false;
-      }
+    // ── A. Posture droop classification ─────────────────────────────────────
+    this.currentPosture = this._classifyPosture(pitchDev, now);
+
+    // Only drift baseline when posture is stable
+    if (pitchDev < this.SLIGHT_DROOP_THR && pitchDev > -0.06) {
+      this.baselinePitch = ema(this.baselinePitch, this.smoothedPitch, this.BASELINE_ALPHA);
     }
-    if (newDir === 'down') this.pendingNodDown = true;
-    if (newDir !== 'neutral') this.pitchDirection = newDir;
-    this.prevSmoothedPitch = this.smoothedPitch;
-
-    this.nodTimestamps = this.nodTimestamps.filter(t => now - t <= 60000);
-
-    // ── Pitch deviation (forward droop) ────────────────────────────────────
-    const pitchDev = this.smoothedPitch - this.baselinePitch!;
-
-    // ── Yaw deviation (lateral tilt: left or right) ────────────────────────
-    const yawDev = Math.abs(this.smoothedYaw - this.baselineYaw!);
-
-    // Combined deviation — worst of the two axes drives the posture state
-    const deviation = Math.max(pitchDev, yawDev * 0.75);
-
-    // Slowly update baselines when posture is stable
-    if (pitchDev < this.SLIGHT_DROOP) {
-      this.baselinePitch = ema(this.baselinePitch!, this.smoothedPitch, this.BASELINE_ALPHA);
-    }
-    if (yawDev < this.YAW_SLIGHT) {
+    if (yawDev < this.LAT_SLIGHT_THR) {
       this.baselineYaw = ema(this.baselineYaw!, this.smoothedYaw, this.BASELINE_ALPHA);
     }
 
+    // ── B. Nod detection ─────────────────────────────────────────────────────
+    this._updateNodDetector(pitchDelta, pitchDev, now);
+
+    // ── C. Lateral classification ────────────────────────────────────────────
+    this.currentLateral = this._classifyLateral(yawOffset, now);
+
+    // ── D. Side-to-side detection ────────────────────────────────────────────
+    this._updateStsDetector(yawOffset, now);
+
+    // ── Compose movement state ───────────────────────────────────────────────
+    this.nodTimestamps = this.nodTimestamps.filter(t => now - t <= this.NOD_WINDOW_MS);
     const nodCount = this.nodTimestamps.length;
 
-    let state: PostureState = 'stable';
-    if (nodCount >= 3) {
-      state = 'nodding';
-    } else if (pitchDev > this.SUSTAINED_DROOP || yawDev > this.YAW_SUSTAINED) {
-      state = 'sustained_droop';
-    } else if (pitchDev > this.SLIGHT_DROOP || yawDev > this.YAW_SLIGHT) {
-      state = 'slight_droop';
+    // Recent S2S crossings
+    this.stsCrossings = this.stsCrossings.filter(t => now - t <= this.STS_WINDOW_MS);
+    const stsCount = Math.floor(this.stsCrossings.length / 2); // each event = 2 crossings
+
+    let movementState: MovementState = 'none';
+    if (now < this.stsDisplayUntil) {
+      movementState = 'side_to_side';
+    } else if (nodCount >= 2) {
+      movementState = 'nodding';
     }
 
+    this.prevPitch = this.smoothedPitch;
+
     return {
-      state,
-      currentPitch: this.smoothedPitch,
+      postureState: this.currentPosture,
+      lateralState: this.currentLateral,
+      movementState,
+      pitch:         this.smoothedPitch,
+      yaw:           this.smoothedYaw,
       baselinePitch: this.baselinePitch!,
-      deviation,
+      baselineYaw:   this.baselineYaw!,
+      pitchDev,
+      yawDev:        yawOffset, // signed, so direction is visible
       nodCount,
-      yaw: this.smoothedYaw,
+      stsCount,
+      nodStateName: this.nodState,
     };
+  }
+
+  // ── A. Posture classification with duration gate ──────────────────────────
+  private _classifyPosture(pitchDev: number, now: number): PostureState {
+    if (pitchDev > this.SLIGHT_DROOP_THR) {
+      if (this.droopStartTime === null) this.droopStartTime = now;
+      const held = now - this.droopStartTime;
+      if (pitchDev > this.SUSTAINED_DROOP_THR && held >= this.SUSTAINED_DROOP_DURATION_MS) {
+        return 'sustained_droop';
+      }
+      if (held >= this.SLIGHT_DROOP_DURATION_MS) {
+        return 'slight_droop';
+      }
+      // Not held long enough yet — keep previous state
+      return this.currentPosture === 'sustained_droop' ? 'slight_droop' : this.currentPosture;
+    }
+    // Back near neutral — reset timer and return stable
+    this.droopStartTime = null;
+    return 'stable';
+  }
+
+  // ── B. Nod detector — state machine ──────────────────────────────────────
+  // Tracks: idle → descending → ascending → cooldown
+  private _updateNodDetector(pitchDelta: number, pitchDev: number, now: number): void {
+    switch (this.nodState) {
+      case 'idle':
+        // Start tracking a potential nod when pitch begins increasing meaningfully
+        if (pitchDelta > this.NOD_MIN_VELOCITY) {
+          this.nodState      = 'descending';
+          this.nodStartPitch = this.smoothedPitch;
+          this.nodPeakPitch  = this.smoothedPitch;
+          this.nodStateStart = now;
+        }
+        break;
+
+      case 'descending':
+        // Track the deepest point
+        if (this.smoothedPitch > this.nodPeakPitch) {
+          this.nodPeakPitch = this.smoothedPitch;
+        }
+        // Timeout — movement took too long, abort
+        if (now - this.nodStateStart > this.NOD_MAX_DURATION_MS) {
+          this.nodState = 'idle';
+          break;
+        }
+        // Pitch reversed direction (head coming back up)
+        if (pitchDelta < -this.NOD_MIN_VELOCITY) {
+          const amplitude = this.nodPeakPitch - this.nodStartPitch;
+          if (amplitude >= this.NOD_MIN_AMPLITUDE) {
+            // Enough downward travel — now wait for recovery
+            this.nodState = 'ascending';
+          } else {
+            // Not enough amplitude — this was just micro-movement, abort
+            this.nodState = 'idle';
+          }
+        }
+        break;
+
+      case 'ascending':
+        // Wait for head to recover upward from the peak
+        if (now - this.nodStateStart > this.NOD_MAX_DURATION_MS) {
+          this.nodState = 'idle';
+          break;
+        }
+        const recovery = this.nodPeakPitch - this.smoothedPitch;
+        if (recovery >= this.NOD_MIN_RECOVERY) {
+          // ✓ Confirmed nod! Record it and enter cooldown.
+          this.nodTimestamps.push(now);
+          this.nodState      = 'cooldown';
+          this.nodStateStart = now;
+        }
+        break;
+
+      case 'cooldown':
+        if (now - this.nodStateStart > this.NOD_COOLDOWN_MS) {
+          this.nodState = 'idle';
+        }
+        break;
+    }
+  }
+
+  // ── C. Lateral classification with duration gate ──────────────────────────
+  private _classifyLateral(yawOffset: number, now: number): LateralState {
+    const absYaw = Math.abs(yawOffset);
+    const side   = yawOffset < -this.LAT_SLIGHT_THR ? 'left' :
+                   yawOffset >  this.LAT_SLIGHT_THR ? 'right' : null;
+
+    if (side === null) {
+      // Back near center — reset timer
+      this.latStartTime = null;
+      return 'centered';
+    }
+
+    if (this.latStartTime === null) this.latStartTime = now;
+    const held = now - this.latStartTime;
+
+    if (absYaw > this.LAT_SUSTAINED_THR && held >= this.LAT_SUSTAINED_DURATION_MS) {
+      return side === 'left' ? 'sustained_left' : 'sustained_right';
+    }
+    if (held >= 600) { // brief grace period before labeling turned
+      return side === 'left' ? 'turned_left' : 'turned_right';
+    }
+    return 'centered';
+  }
+
+  // ── D. Side-to-side detector ──────────────────────────────────────────────
+  // Detects when the head transitions between distinct left/right positions.
+  private _updateStsDetector(yawOffset: number, now: number): void {
+    const side: StsPhase =
+      yawOffset < -this.STS_THRESHOLD ? 'left_held' :
+      yawOffset >  this.STS_THRESHOLD ? 'right_held' : 'none';
+
+    if (side !== 'none' && side !== this.stsPhase) {
+      // Crossed to the opposite side (or came from none)
+      if (this.stsPhase !== 'none') {
+        // Valid side-to-side crossing
+        this.stsCrossings.push(now);
+        this.stsCrossings = this.stsCrossings.filter(t => now - t <= this.STS_WINDOW_MS);
+        if (this.stsCrossings.length >= 2) {
+          this.stsDisplayUntil = now + this.STS_DISPLAY_MS;
+        }
+      }
+      this.stsPhase = side;
+    } else if (side === 'none') {
+      // Passed through center — don't clear phase, but don't update it
+    }
   }
 
   getNodTimestamps() {
@@ -207,16 +389,22 @@ export class PostureAnalyzer {
   }
 
   reset() {
-    this.baselinePitch = null;
-    this.baselineYaw   = null;
-    this.nodTimestamps = [];
-    this.pendingNodDown = false;
-    this.pitchDirection = 'neutral';
+    this.baselinePitch   = null;
+    this.baselineYaw     = null;
+    this.nodTimestamps   = [];
+    this.stsCrossings    = [];
+    this.stsDisplayUntil = 0;
+    this.nodState        = 'idle';
+    this.stsPhase        = 'none';
+    this.droopStartTime  = null;
+    this.latStartTime    = null;
+    this.currentPosture  = 'stable';
+    this.currentLateral  = 'centered';
   }
 }
 
 // ---------------------------------------------------------------------------
-// Signal Smoother — EAR / MAR exponential smoothing
+// Signal Smoother — EAR / MAR exponential smoothing (unchanged)
 // ---------------------------------------------------------------------------
 
 export class SignalSmoother {

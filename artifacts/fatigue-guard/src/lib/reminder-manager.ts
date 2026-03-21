@@ -15,7 +15,7 @@ const REMINDERS: Reminder[] = [
     category: 'posture',
     title: 'Sit Straight',
     body: 'Sustained downward head tilt detected. Sit up and align your neck with your spine.',
-    triggerWhen: (m) => m.postureState === 'sustained_droop' || m.postureState === 'nodding',
+    triggerWhen: (m) => m.postureState === 'sustained_droop' || m.movementState === 'nodding',
   },
   {
     id: 'lift_chin',

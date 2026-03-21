@@ -1,0 +1,269 @@
+Fix only the head posture and head movement system. Do not touch notifications, GitHub, beta modes, yawn logic, background monitoring, or other features in this pass.
+
+The current problem:
+- posture is worse than before
+- it keeps saying nodding even when I am not nodding
+- it is not detecting lateral head movement properly
+- I need a stable, simple, reliable posture and movement system for a hackathon demo
+
+Main goal:
+Restore a clean, working head analysis system that correctly distinguishes:
+1. normal stable posture
+2. downward droop / tilt
+3. lateral head movement
+4. actual nodding
+5. actual side-to-side movement
+
+IMPORTANT:
+- Do not overengineer this
+- Prefer a simpler, more reliable heuristic system
+- If necessary, revert the current posture/nod logic and rebuild this subsystem cleanly
+- Stability and correct visible updates matter more than fancy logic
+
+-----------------------------------
+1. REBUILD HEAD ANALYSIS CLEANLY
+-----------------------------------
+
+Create a dedicated head analysis module with clearly separated responsibilities:
+
+A. Head pose estimation
+Track and smooth:
+- pitch
+- yaw
+- optional roll
+
+B. Baseline calibration
+- Add a 5–10 second neutral baseline calibration when monitoring starts
+- Save baseline pitch and baseline yaw
+- Measure posture relative to baseline, not only absolute values
+
+C. Movement analysis
+Detect:
+- sustained downward posture
+- sustained lateral deviation
+- nodding events
+- side-to-side head movement events
+
+These must be separate detectors. Do not let one overwrite the others incorrectly.
+
+-----------------------------------
+2. FIX NODDING FALSE POSITIVES
+-----------------------------------
+
+Right now it says nodding almost all the time. Fix that.
+
+Nodding should ONLY trigger when there is a real:
+- downward motion
+- followed by upward recovery
+- within a reasonable time window
+- with enough amplitude difference
+
+Requirements:
+- require a full down-then-up pattern
+- require minimum pitch amplitude
+- require timing constraints
+- ignore tiny jitter and noise
+- ignore slow sustained droop (that is posture, not a nod)
+- add cooldown after a nod so one movement is not counted repeatedly
+
+Implement nod detection as an event-based state machine, for example:
+- idle
+- moving_down
+- valley_reached
+- recovered_up
+- cooldown
+
+Add thresholds and smoothing so small pitch noise does not trigger nodding.
+
+-----------------------------------
+3. ADD LATERAL HEAD MOVEMENT DETECTION
+-----------------------------------
+
+The app is not detecting side-to-side movement properly. Fix that.
+
+Track lateral movement using yaw relative to baseline.
+
+Need to detect:
+- slight left turn
+- slight right turn
+- sustained left deviation
+- sustained right deviation
+- side-to-side movement event if head moves left then right or right then left with enough amplitude
+
+Requirements:
+- use yaw deviation from baseline
+- smooth yaw values
+- classify current lateral state in real time
+- show when user is centered vs turned left/right
+- detect true side-to-side movement separately from stable lateral posture
+
+Possible states:
+- Centered
+- Turned Left
+- Turned Right
+- Sustained Left Deviation
+- Sustained Right Deviation
+- Side-to-Side Movement
+
+This should visibly update in the UI.
+
+-----------------------------------
+4. REDEFINE POSTURE STATES
+-----------------------------------
+
+Keep posture states simple and reliable.
+
+Primary posture state should be based on pitch:
+- Stable Posture
+- Slight Forward Droop
+- Sustained Downward Tilt
+
+Separate lateral orientation state should be based on yaw:
+- Centered
+- Turned Left
+- Turned Right
+- Sustained Lateral Deviation
+
+Do NOT collapse everything into one “nodding” label.
+
+Also track a movement state:
+- No Major Movement
+- Nodding
+- Side-to-Side Movement
+
+These should be shown separately in the UI:
+- posture state
+- lateral orientation state
+- movement event state
+
+-----------------------------------
+5. SMOOTHING / TEMPORAL LOGIC
+-----------------------------------
+
+Use smoothing so the values do not flicker.
+
+Apply smoothing to:
+- pitch
+- yaw
+
+Use either:
+- EMA
+or
+- rolling average
+
+State transitions should require sustained evidence, for example:
+- droop only after downward deviation lasts long enough
+- sustained lateral only after yaw deviation lasts long enough
+- nodding only after a completed down-up event
+- side-to-side movement only after a completed left-right or right-left event
+
+Avoid single-frame classification.
+
+-----------------------------------
+6. UI FIXES
+-----------------------------------
+
+Update the UI so head analysis is actually visible and debuggable.
+
+Add or fix cards/panels for:
+- current pitch
+- current yaw
+- baseline pitch
+- baseline yaw
+- pitch deviation
+- yaw deviation
+- posture state
+- lateral orientation state
+- movement event state
+- nod count
+- side-to-side movement count
+
+Make sure these update live.
+
+Do not keep one static label that never changes.
+
+-----------------------------------
+7. DEBUG PANEL
+-----------------------------------
+
+Add a small debug panel behind a toggle.
+
+Show:
+- raw pitch
+- smoothed pitch
+- raw yaw
+- smoothed yaw
+- baseline pitch
+- baseline yaw
+- pitch deviation
+- yaw deviation
+- nod detector state
+- lateral movement detector state
+- posture state
+- lateral state
+- movement event state
+- nod count
+- side-to-side movement count
+
+This is critical for verifying the logic.
+
+-----------------------------------
+8. FATIGUE INTEGRATION
+-----------------------------------
+
+Only after the head analysis is fixed:
+- sustained downward tilt can increase fatigue score
+- frequent nodding can increase fatigue score
+- lateral orientation should mainly be informational unless used for focus/distraction logic
+
+Do not let broken movement logic dominate fatigue scoring.
+
+-----------------------------------
+9. IMPLEMENTATION STRATEGY
+-----------------------------------
+
+Preferred strategy:
+- remove or disable the current broken nod/posture logic
+- rebuild this subsystem in a simpler and more reliable way
+- keep interfaces clean
+- do not break the rest of the app
+
+-----------------------------------
+10. ACCEPTANCE TESTS
+-----------------------------------
+
+After implementation, verify these work:
+
+Test A: neutral position
+- should show Stable Posture
+- should show Centered
+- should show No Major Movement
+- should NOT say nodding constantly
+
+Test B: sustained downward head tilt
+- should move to Slight Forward Droop or Sustained Downward Tilt
+- should NOT count this as repeated nodding
+
+Test C: look left and hold
+- should show Turned Left or Sustained Left Deviation
+
+Test D: look right and hold
+- should show Turned Right or Sustained Right Deviation
+
+Test E: actual nod
+- should count a nod only when I move down then back up clearly
+
+Test F: actual side-to-side movement
+- should detect left-right or right-left movement event
+
+-----------------------------------
+11. OUTPUT AFTER CHANGES
+-----------------------------------
+
+After implementing, provide:
+- what was changed
+- what broken posture logic was removed or replaced
+- how nodding is now detected
+- how lateral movement is now detected
+- how to test each state manually
+- any thresholds that may need light tuning
