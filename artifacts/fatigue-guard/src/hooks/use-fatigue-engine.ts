@@ -572,5 +572,11 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
     }
   }, [isDemoMode]);
 
-  return { videoRef, canvasRef, state };
+  const recalibrate = useCallback(() => {
+    postureDet.current.recalibrate();
+    // Also clear posture history so rolling aggregates start fresh
+    postureHistoryRef.current = [];
+  }, []);
+
+  return { videoRef, canvasRef, state, recalibrate };
 }

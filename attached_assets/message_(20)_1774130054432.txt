@@ -1,0 +1,371 @@
+Re-implement the entire head posture / head movement feature from scratch as a clean isolated subsystem.
+
+Do not patch the current broken posture logic.
+Do not reuse the current nodding / lateral / tilt classifier unless absolutely necessary.
+Build a new head analysis module with a simple, reliable, debuggable design.
+
+Main goal:
+Create a head analysis system that correctly and separately tracks:
+1. downward posture / droop
+2. head turn left/right
+3. head tilt left/right
+4. nodding events
+5. side-to-side turn events
+
+Important clarification:
+- pitch = looking up/down
+- yaw = turning left/right
+- roll = tilting head toward left/right shoulder
+
+The current bug is that the system is confusing these motions and constantly saying nodding or lateral deviation when it should not.
+
+Build this as a separate module with clear interfaces and clear output states.
+
+-----------------------------------
+1. DESIGN REQUIREMENTS
+-----------------------------------
+
+Create a clean subsystem with these layers:
+
+A. Landmark input layer
+- read face landmarks from the existing webcam / MediaPipe pipeline
+
+B. Head pose estimation layer
+- estimate pitch, yaw, and roll from landmarks
+- smooth pitch, yaw, and roll using EMA or rolling average
+
+C. Baseline calibration layer
+- when monitoring starts, run a 5–10 second calibration
+- record baseline pitch, baseline yaw, baseline roll while the user is in a neutral forward-facing position
+- all later classification must be relative to baseline, not raw angles alone
+
+D. Classification layer
+Separate classification into 4 independent outputs:
+1. vertical posture state
+2. turn/orientation state
+3. tilt state
+4. movement event state
+
+E. Debug output layer
+- expose raw and smoothed values
+- expose baseline values
+- expose state-machine status for event detectors
+
+-----------------------------------
+2. REQUIRED OUTPUT STATES
+-----------------------------------
+
+A. Vertical posture state (from pitch relative to baseline)
+- Stable Posture
+- Slight Forward Droop
+- Sustained Downward Tilt
+
+B. Turn/orientation state (from yaw relative to baseline)
+- Facing Forward
+- Turned Left
+- Turned Right
+- Sustained Left Turn
+- Sustained Right Turn
+
+C. Tilt state (from roll relative to baseline)
+- Neutral Tilt
+- Tilted Left
+- Tilted Right
+- Sustained Left Tilt
+- Sustained Right Tilt
+
+D. Movement event state (event-based, not constant)
+- No Major Movement
+- Nodding
+- Side-to-Side Turn
+- Tilt Adjustment
+
+Do not merge these states together.
+Do not let one overwrite the others.
+They must be displayed separately in the UI.
+
+-----------------------------------
+3. PITCH / YAW / ROLL IMPLEMENTATION
+-----------------------------------
+
+Use facial landmarks to estimate all three angles.
+
+Pitch:
+- use existing head pose approach if available
+- classify downward posture relative to baseline pitch
+
+Yaw:
+- use head orientation relative to camera
+- this should represent turning left/right only
+- not tilt
+
+Roll:
+- implement true tilt detection
+- compute roll from the angle of the eye line using left and right eye landmarks
+- use atan2 on the eye coordinates or an equivalent geometric method
+- this should represent head tilt toward the shoulders
+- not left/right turning
+
+Roll is very important because the current system is confusing turning with tilt.
+
+-----------------------------------
+4. BASELINE CALIBRATION
+-----------------------------------
+
+Implement calibration properly.
+
+Requirements:
+- when the user starts monitoring, prompt them to look straight at the camera for 5–10 seconds
+- during this time compute stable baseline pitch, yaw, and roll
+- save these baseline values
+- use the average of valid frames only
+- if face is lost during calibration, handle it gracefully
+- allow manual recalibration button in the UI
+
+After calibration:
+- neutral forward-facing position should map to:
+  - Stable Posture
+  - Facing Forward
+  - Neutral Tilt
+  - No Major Movement
+
+-----------------------------------
+5. SMOOTHING
+-----------------------------------
+
+Apply smoothing to raw angles before classification.
+
+Requirements:
+- smooth pitch
+- smooth yaw
+- smooth roll
+
+Use:
+- EMA
+or
+- rolling average
+
+Avoid noisy flickering and false transitions.
+
+State transitions should require sustained evidence rather than one frame.
+
+-----------------------------------
+6. CLASSIFICATION LOGIC
+-----------------------------------
+
+Implement simple and reliable threshold-based classification.
+
+A. Vertical posture classification
+Based on smoothed pitch deviation from baseline:
+- small deviation => Stable Posture
+- moderate sustained downward deviation => Slight Forward Droop
+- larger sustained downward deviation => Sustained Downward Tilt
+
+Important:
+- a temporary glance downward should not instantly change to sustained tilt
+- require duration threshold for sustained states
+
+B. Turn/orientation classification
+Based on smoothed yaw deviation from baseline:
+- near baseline => Facing Forward
+- moderate left deviation => Turned Left
+- moderate right deviation => Turned Right
+- if held long enough => Sustained Left Turn / Sustained Right Turn
+
+C. Tilt classification
+Based on smoothed roll deviation from baseline:
+- near baseline => Neutral Tilt
+- moderate left roll => Tilted Left
+- moderate right roll => Tilted Right
+- if held long enough => Sustained Left Tilt / Sustained Right Tilt
+
+-----------------------------------
+7. NOD DETECTOR (SEPARATE EVENT DETECTOR)
+-----------------------------------
+
+Implement nod detection as a separate event state machine using pitch.
+
+Requirements:
+- nodding must ONLY trigger on a real down-then-up motion
+- sustained droop is not nodding
+- tiny jitter is not nodding
+
+Suggested nod detector state machine:
+- idle
+- moving_down
+- valley_reached
+- recovering_up
+- cooldown
+
+Rules:
+- require enough downward pitch amplitude from local neutral
+- require upward recovery afterward
+- require timing constraints
+- add cooldown so one nod is not counted multiple times
+- ignore slow posture droop
+
+Output:
+- movement event state temporarily becomes Nodding when a nod is detected
+- maintain nod count in recent window
+
+-----------------------------------
+8. SIDE-TO-SIDE TURN EVENT DETECTOR
+-----------------------------------
+
+Implement a separate event detector for actual left-right or right-left turning motion using yaw.
+
+Requirements:
+- detect meaningful left-right or right-left movement sequence
+- do not confuse a sustained turned head with repeated movement
+- require enough amplitude and timing constraints
+- maintain side-to-side movement count
+
+This should be separate from the persistent turn/orientation state.
+
+-----------------------------------
+9. TILT ADJUSTMENT EVENT DETECTOR
+-----------------------------------
+
+Implement a small event detector for actual tilt adjustments using roll.
+
+Requirements:
+- detect meaningful tilt change left-right or right-left
+- not just a sustained tilted pose
+- this can trigger movement event state = Tilt Adjustment
+- keep it lightweight and reliable
+
+-----------------------------------
+10. UI REQUIREMENTS
+-----------------------------------
+
+Update the UI to display separate cards or fields for:
+
+- Vertical Posture State
+- Turn/Orientation State
+- Tilt State
+- Movement Event State
+
+Also show:
+- current pitch
+- current yaw
+- current roll
+- baseline pitch
+- baseline yaw
+- baseline roll
+- pitch deviation
+- yaw deviation
+- roll deviation
+- nod count
+- side-to-side movement count
+
+These must visibly update live.
+
+Do not show one generic “lateral deviation” label anymore.
+
+-----------------------------------
+11. DEBUG PANEL
+-----------------------------------
+
+Add a debug panel behind a toggle.
+
+Show:
+- raw pitch / yaw / roll
+- smoothed pitch / yaw / roll
+- baseline pitch / yaw / roll
+- pitch / yaw / roll deviation
+- nod detector state
+- side-to-side detector state
+- tilt detector state
+- vertical posture state
+- turn/orientation state
+- tilt state
+- movement event state
+
+This is required so the logic can be tested and tuned.
+
+-----------------------------------
+12. ACCEPTANCE TESTS
+-----------------------------------
+
+After implementation, verify the following manually:
+
+Test 1: neutral straight at camera
+Expected:
+- Stable Posture
+- Facing Forward
+- Neutral Tilt
+- No Major Movement
+- no false nodding
+- no false right deviation
+
+Test 2: look down and hold
+Expected:
+- Slight Forward Droop or Sustained Downward Tilt
+- not constant nodding
+
+Test 3: turn head left and hold
+Expected:
+- Turned Left or Sustained Left Turn
+- tilt remains Neutral Tilt unless actually tilted
+
+Test 4: turn head right and hold
+Expected:
+- Turned Right or Sustained Right Turn
+- tilt remains Neutral Tilt unless actually tilted
+
+Test 5: tilt head left toward shoulder
+Expected:
+- Tilted Left or Sustained Left Tilt
+- not just Turned Left
+
+Test 6: tilt head right toward shoulder
+Expected:
+- Tilted Right or Sustained Right Tilt
+- not just Turned Right
+
+Test 7: actual nod
+Expected:
+- one nod event detected
+- nod count increments once
+
+Test 8: actual left-right movement
+Expected:
+- side-to-side movement event detected
+- count increments once
+
+-----------------------------------
+13. FATIGUE INTEGRATION
+-----------------------------------
+
+Do not let this head subsystem dominate the entire fatigue logic yet.
+
+For now:
+- sustained downward tilt can contribute modestly to fatigue
+- repeated nodding can contribute more strongly
+- head turn and tilt are mainly informational for now
+- do not over-penalize brief head movement
+
+-----------------------------------
+14. IMPLEMENTATION CONSTRAINTS
+-----------------------------------
+
+- keep this module simple and rule-based
+- no heavy ML training
+- no giant refactor of unrelated systems
+- build reliable logic first, then tune thresholds
+- if necessary, disable the old broken posture module completely and replace it with this one
+- make the module easy to reason about and debug
+
+-----------------------------------
+15. FINAL OUTPUT
+-----------------------------------
+
+After implementing, provide:
+- file/module structure for the new head analysis subsystem
+- explanation of how pitch, yaw, and roll are computed
+- explanation of how baseline calibration works
+- explanation of how nodding is detected
+- explanation of how tilt differs from turn
+- exact thresholds used
+- how to manually test each state
+- what old code was disabled or replaced

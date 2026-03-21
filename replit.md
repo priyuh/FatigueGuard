@@ -42,8 +42,10 @@ Real-time fatigue monitoring dashboard. Webcam feed → MediaPipe Face Mesh → 
 **Modules:**
 - `src/hooks/use-fatigue-engine.ts` — core MediaPipe + signal extraction + scoring hook
 - `src/lib/FatigueContext.tsx` — global state, alert manager, backend sync
-- `src/lib/math-utils.ts` — EAR/MAR/head pitch math
-- `src/components/WebcamFeed.tsx` — webcam + landmark overlay
+- `src/lib/math-utils.ts` — EAR/MAR/getHeadPose (pitch/yaw/roll from landmarks)
+- `src/lib/head-analyzer.ts` — isolated head-pose analysis subsystem (HeadAnalyzer class); separate pitch/yaw/roll classifiers; level-based nod FSM; neutral-gated STS/tilt-adjust detectors; 150-frame calibration; recalibrate() method
+- `src/lib/detectors.ts` — YawnDetector + SignalSmoother; re-exports HeadAnalyzer as PostureAnalyzer and all types
+- `src/components/WebcamFeed.tsx` — webcam + landmark overlay + recalibrate button
 - `src/components/FatigueGauge.tsx` — arc gauge 0-100
 - `src/components/SessionChart.tsx` — Recharts line chart
 - `src/components/AlertBanner.tsx` — dismissible alert overlay

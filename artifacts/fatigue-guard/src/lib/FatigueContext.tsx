@@ -50,6 +50,8 @@ interface FatigueContextType {
   dismissReminder: () => void;
   // Monitoring state
   monitoringStatus: MonitoringStatus;
+  // Manual recalibration
+  recalibrate: () => void;
 }
 
 const FatigueContext = createContext<FatigueContextType | null>(null);
@@ -77,7 +79,7 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
     monitoringController.status
   );
 
-  const { videoRef, canvasRef, state } = useFatigueEngine(mode, isDemoMode);
+  const { videoRef, canvasRef, state, recalibrate } = useFatigueEngine(mode, isDemoMode);
   const { isReady, faceDetected, isTabVisible, metrics } = state;
   const { toast } = useToast();
   const saveEvent = useSaveSessionEvent();
@@ -323,6 +325,7 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
       notifPermission, requestNotifPermission, lastNotifTime,
       activeReminder, dismissReminder,
       monitoringStatus,
+      recalibrate,
     }}>
       {children}
     </FatigueContext.Provider>
