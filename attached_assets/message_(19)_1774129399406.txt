@@ -1,0 +1,184 @@
+Refactor the current fatigue logic so the app does not treat single posture or movement events as immediate fatigue conclusions.
+
+Current problem:
+- the app updates constantly with raw head/posture states
+- this is noisy and not very useful to the user
+- looking down briefly or tilting the head should not immediately imply the user is tired
+- I want the system to infer fatigue from patterns over time, not isolated moments
+
+Main goal:
+Keep live signal tracking, but change the app so fatigue is determined from a rolling time window such as the last 60 seconds.
+
+-----------------------------------
+1. SEPARATE RAW SIGNALS FROM FATIGUE INFERENCE
+-----------------------------------
+
+Keep continuously tracking raw signals such as:
+- eye closure / blink behavior
+- confirmed yawns
+- pitch / yaw / roll
+- posture state
+- nodding events
+- head tilt / turn
+
+But do not use these raw live updates as direct user-facing fatigue conclusions.
+
+Instead:
+- treat them as input signals only
+- move them into a rolling buffer
+
+-----------------------------------
+2. ADD A ROLLING FATIGUE WINDOW
+-----------------------------------
+
+Implement a rolling aggregation window, preferably 60 seconds.
+
+The system should continuously collect raw signals, then compute time-based summary features such as:
+- average eye closure percentage over the last 60 seconds
+- blink rate over the last 60 seconds
+- confirmed yawn count over the last 60 seconds
+- percentage of time spent in downward posture
+- percentage of time spent in significant head tilt
+- nod count over the last 60 seconds
+- fatigue trend rising / stable / falling
+
+Do not infer fatigue from one frame or one short posture change.
+
+-----------------------------------
+3. PERIODIC FATIGUE EVALUATION
+-----------------------------------
+
+Instead of updating the fatigue conclusion every frame, evaluate fatigue at a slower interval.
+
+Recommended:
+- collect raw data continuously
+- recompute fatigue summary every 10 to 20 seconds
+- use the last 60 seconds of data for the decision
+
+For example:
+- every 15 seconds, evaluate the past 60 seconds
+- output:
+  - fatigue score 0 to 100
+  - fatigue level
+  - dominant reason
+  - recommendation
+
+-----------------------------------
+4. MAKE POSTURE ONE SIGNAL, NOT THE WHOLE CONCLUSION
+-----------------------------------
+
+Brief posture changes should not immediately mean fatigue.
+
+Use posture as one contributing signal among many:
+- sustained downward posture over time can contribute
+- repeated nodding can contribute
+- repeated head tilt may contribute slightly
+- but posture alone should not dominate unless it is prolonged and repeated
+
+Examples:
+- looking down briefly = no fatigue penalty
+- sustained downward tilt for much of the window = some fatigue contribution
+- downward posture + slow blink behavior + confirmed yawn = stronger fatigue signal
+
+-----------------------------------
+5. UPDATE THE USER-FACING UI
+-----------------------------------
+
+Change the main user-facing interface so it shows:
+- fatigue score
+- fatigue level
+- why the score is rising
+- recommendation
+
+Examples:
+- “Fatigue risk rising over the last minute”
+- “Visual fatigue and posture decline detected”
+- “Take a short break and reset posture”
+
+Do not make raw states like “Tilted Right” or “Looking Down” the main user-facing message.
+
+Raw posture/head states should move to:
+- a debug panel
+or
+- a small secondary diagnostics section
+
+-----------------------------------
+6. KEEP DEBUG INFO AVAILABLE
+-----------------------------------
+
+Keep raw live values for debugging:
+- pitch
+- yaw
+- roll
+- posture state
+- tilt state
+- nod count
+- yawn count
+- eye closure metrics
+
+But place them behind a dev/debug toggle so the main app feels more polished and less noisy.
+
+-----------------------------------
+7. IMPROVE THE FATIGUE SCORING MODEL
+-----------------------------------
+
+Refactor the fatigue score so it uses aggregated recent behavior rather than instant events.
+
+Examples of better logic:
+- high eye closure percentage over the last minute adds to fatigue
+- multiple confirmed yawns in the last minute adds to fatigue
+- sustained downward posture over the last minute adds a smaller amount
+- frequent nodding in the last minute adds to fatigue
+- one brief head movement should not matter much
+
+Return:
+- fatigue score
+- fatigue level
+- confidence or stability if helpful
+- dominant cause
+
+-----------------------------------
+8. ALERTS / REMINDERS
+-----------------------------------
+
+Only trigger alerts or reminders when the rolling fatigue window supports them.
+
+Examples:
+- if fatigue is rising over the last minute, show:
+  - “Take a short break”
+  - “Sit straight and relax your eyes”
+- do not alert just because the user looked down once
+
+Add cooldowns so alerts are not spammy.
+
+-----------------------------------
+9. ACCEPTANCE TESTS
+-----------------------------------
+
+After implementing, verify these behaviors:
+
+Test A:
+- user briefly looks down or tilts head
+- app should not immediately say they are tired
+
+Test B:
+- user shows repeated fatigue-like signals over ~1 minute
+- app should raise fatigue score meaningfully
+
+Test C:
+- raw debug signals update live
+- user-facing fatigue output updates more slowly and meaningfully
+
+Test D:
+- posture is one contributor, not the only cause
+
+-----------------------------------
+10. OUTPUT
+-----------------------------------
+
+After changes, summarize:
+- how the rolling fatigue window works
+- how often fatigue is evaluated
+- what metrics are aggregated
+- how posture contributes without dominating
+- what the user sees vs what stays in debug mode

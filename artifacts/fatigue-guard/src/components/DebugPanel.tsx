@@ -58,10 +58,16 @@ export function DebugPanel() {
     ['Nods (60 s)',       d.nodCount],
     ['S2S events',       d.stsCount],
 
-    ['─── Score ────────────', ''],
+    ['─── Score (15 s eval) ─', ''],
     ['Score',            metrics.score],
     ['Level',            metrics.level],
+    ['Trend',            metrics.trend],
     ['Reason',           metrics.reason],
+
+    ['─── Posture window ───', ''],
+    ['% Downward (60s)',  `${metrics.pctDownward}%`],
+    ['% Tilted (60s)',    `${metrics.pctTilted}%`],
+    ['% Nodding (60s)',   `${metrics.pctNodding}%`],
 
     ['─── Notifications ────', ''],
     ['Permission',       notifPermission],

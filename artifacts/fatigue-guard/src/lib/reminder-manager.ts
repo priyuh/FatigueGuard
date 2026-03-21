@@ -9,20 +9,21 @@ export interface Reminder {
 }
 
 const REMINDERS: Reminder[] = [
-  // ── Posture ──────────────────────────────────────────────────────────────
+  // ── Posture ───────────────────────────────────────────────────────────────
   {
     id: 'sit_straight',
     category: 'posture',
     title: 'Sit Straight',
-    body: 'Sustained downward head tilt detected. Sit up and align your neck with your spine.',
-    triggerWhen: (m) => m.postureState === 'sustained_droop' || m.movementState === 'nodding',
+    body: 'Your head has been drooping forward for much of the last minute. Sit up and align your neck with your spine.',
+    // Use rolling aggregate: >30% of last minute in droop, or nodding active >10%
+    triggerWhen: (m) => m.pctDownward > 30 || m.pctNodding > 10,
   },
   {
     id: 'lift_chin',
     category: 'posture',
     title: 'Lift Your Chin Slightly',
-    body: 'Your head is drooping forward. Gently raise your chin to a neutral position.',
-    triggerWhen: (m) => m.postureState === 'slight_droop',
+    body: 'Occasional head droop detected in the last minute. Gently raise your chin to a neutral position.',
+    triggerWhen: (m) => m.pctDownward > 15 && m.pctDownward <= 30,
   },
   {
     id: 'roll_shoulders',
@@ -32,7 +33,7 @@ const REMINDERS: Reminder[] = [
     triggerWhen: (m, secs) => secs > 30 * 60 && m.level !== 'focused',
   },
 
-  // ── Eye ──────────────────────────────────────────────────────────────────
+  // ── Eye ───────────────────────────────────────────────────────────────────
   {
     id: 'blink_eyes',
     category: 'eye',
@@ -79,7 +80,6 @@ class ReminderManager {
 
     const now = Date.now();
 
-    // Find highest-priority triggered reminder that isn't on cooldown
     for (const reminder of REMINDERS) {
       const lastShown = this.lastShownAt.get(reminder.id) ?? 0;
       if (now - lastShown < COOLDOWN_MS) continue;
@@ -101,7 +101,6 @@ class ReminderManager {
     return this._active;
   }
 
-  /** For test: reset all cooldowns */
   resetCooldowns() {
     this.lastShownAt.clear();
   }
