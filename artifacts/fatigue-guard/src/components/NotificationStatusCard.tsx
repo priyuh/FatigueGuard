@@ -55,7 +55,7 @@ export function NotificationStatusCard() {
           <Bell className="w-4 h-4 text-muted-foreground/60 shrink-0" />
           <span className="text-xs text-muted-foreground">
             {lastNotifTime > 0
-              ? `Last sent ${formatDistanceToNowStrict(new Date(Date.now() - lastNotifTime))} ago`
+              ? `Last sent ${formatDistanceToNowStrict(new Date(lastNotifTime))} ago`
               : 'No notifications sent yet'}
           </span>
         </div>

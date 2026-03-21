@@ -62,7 +62,7 @@ export function MetricsCards() {
       unit: metrics.headNodCount > 0 ? `${metrics.headNodCount} nods` : 'posture',
       icon: <PersonStanding className="w-4 h-4 text-indigo-500" />,
       highlight: metrics.postureState !== 'stable',
-      description: 'Pitch deviation analysis',
+      description: `Pitch + lateral (yaw) deviation · yaw ${metrics.headYaw.toFixed(2)}`,
       valueClass: postureColor(metrics.postureState),
     },
   ];

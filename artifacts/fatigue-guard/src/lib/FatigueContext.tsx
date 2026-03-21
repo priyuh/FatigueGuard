@@ -60,11 +60,12 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
   const [sprintDuration, setSprintDuration] = useState<number | null>(25 * 60);
   const [sprintRemaining, setSprintRemaining] = useState<number | null>(null);
 
-  // Notification state (sync from singleton)
+  // Notification state (sync from singleton + live Notification.permission check)
   const [notifPermission, setNotifPermission] = useState<NotificationPermissionState>(
     notificationManager.permission
   );
-  const [lastNotifTime, setLastNotifTime] = useState(0);
+  // UNIX timestamp of last sent notification (0 = never)
+  const [lastNotifTime, setLastNotifTime] = useState(notificationManager.lastSentAt);
 
   // Monitoring state (sync from singleton)
   const [monitoringStatus, setMonitoringStatus] = useState<MonitoringStatus>(
@@ -82,8 +83,19 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     return notificationManager.subscribe(() => {
       setNotifPermission(notificationManager.permission);
-      setLastNotifTime(notificationManager.timeSinceLastNotification());
+      setLastNotifTime(notificationManager.lastSentAt);
     });
+  }, []);
+
+  // Periodically re-check the real browser permission in case user changed it in settings
+  useEffect(() => {
+    const iv = setInterval(() => {
+      if ('Notification' in window) {
+        const live = Notification.permission as NotificationPermissionState;
+        setNotifPermission(prev => (prev !== live ? live : prev));
+      }
+    }, 3000);
+    return () => clearInterval(iv);
   }, []);
 
   // Sync monitoring controller state
@@ -160,9 +172,7 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
     // Send browser notification (especially useful when tab is not visible)
     const notifTitle = `FatigueGuard${cfg.isBeta ? ` (${mode} Beta)` : ''}: ${severity === 'high' ? 'High Alert' : severity === 'moderate' ? 'Warning' : 'Reminder'}`;
     const notifSent = notificationManager.send(notifTitle, notifMsg, mode, severity);
-    if (notifSent) {
-      setLastNotifTime(Date.now());
-    }
+    // lastNotifTime is kept in sync via the notificationManager subscriber
 
     const newAlert: Alert = {
       id: String(now),

@@ -104,6 +104,11 @@ class NotificationManager {
     return event.delivered;
   }
 
+  /** UNIX timestamp (ms) of last sent notification, or 0 if never sent */
+  get lastSentAt(): number {
+    return this.lastSentTime;
+  }
+
   timeSinceLastNotification(): number {
     return this.lastSentTime ? Date.now() - this.lastSentTime : -1;
   }

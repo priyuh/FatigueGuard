@@ -177,34 +177,40 @@ export function useFatigueEngine(mode: OperatingMode, isDemoMode: boolean) {
       // ── Demo mode ────────────────────────────────────────────────────────
       if (isDemoMode) {
         if (demoStartRef.current === 0) demoStartRef.current = now;
-        const progress = clamp((now - demoStartRef.current) / 1000 / 40, 0, 1);
-        const score = Math.round(progress * 88);
-        const yawnCount = progress > 0.4 ? Math.floor(progress * 5) : 0;
-        const nodCount = progress > 0.7 ? 3 : 0;
+        // 50-second demo that reaches score 100 with a slight acceleration curve
+        const progress = clamp((now - demoStartRef.current) / 1000 / 50, 0, 1);
+        const score = Math.round(Math.pow(progress, 0.75) * 100);
+        const yawnCount = progress > 0.35 ? Math.floor(progress * 6) : 0;
+        const nodCount = progress > 0.65 ? 3 : 0;
+        // Lateral (yaw) tilt added to demo at ~40% progress
+        const demoYaw = progress > 0.4 ? (progress - 0.4) * 0.3 : 0;
         const postureState: PostureState =
-          progress > 0.75 ? 'nodding' :
-          progress > 0.5  ? 'sustained_droop' :
-          progress > 0.3  ? 'slight_droop' : 'stable';
+          progress > 0.65 ? 'nodding' :
+          progress > 0.45 ? 'sustained_droop' :
+          progress > 0.25 ? 'slight_droop' : 'stable';
         const level =
           score >= 76 ? 'high_risk' : score >= 51 ? 'moderate' :
           score >= 26 ? 'mild' : 'focused';
         let reason = 'Monitoring baseline... (DEMO)';
-        if (score > 70) reason = 'Repeated yawning and head nodding detected (DEMO)';
-        else if (score > 50) reason = 'Sustained eye closure and yawning observed (DEMO)';
-        else if (score > 25) reason = 'Slight increase in eye closure detected (DEMO)';
+        if (score >= 76)  reason = 'Repeated yawning and head nodding detected (DEMO)';
+        else if (score >= 51) reason = 'Sustained eye closure, yawning and head tilt observed (DEMO)';
+        else if (score >= 26) reason = 'Slight increase in eye closure detected (DEMO)';
         setState(prev => ({
           ...prev,
+          faceDetected: true,
           metrics: {
             score, level, reason, postureState,
-            perclos: Math.round(progress * 48),
-            blinkRate: Math.round(15 - progress * 10),
+            perclos: Math.round(Math.pow(progress, 0.75) * 55),
+            blinkRate: Math.round(15 - progress * 11),
             yawnCount, headNodCount: nodCount,
-            postureDeviation: progress * 0.15,
-            headPitch: 0.4 + progress * 0.1, headYaw: 0,
+            postureDeviation: progress * 0.2,
+            headPitch: 0.4 + progress * 0.15,
+            headYaw: demoYaw,
             debug: {
               yawnState: yawnCount > 0 ? 'confirmed' : 'closed',
-              yawnDuration: 0, yawnPeak: yawnCount > 0 ? 0.7 : 0,
-              smoothedEAR: 0.3 - progress * 0.1, smoothedMAR: 0,
+              yawnDuration: 0, yawnPeak: yawnCount > 0 ? 0.72 : 0,
+              smoothedEAR: 0.3 - Math.pow(progress, 0.75) * 0.13,
+              smoothedMAR: yawnCount > 0 ? 0.55 : 0,
               baselinePitch: 0.4, nodCount,
             },
           },

@@ -118,33 +118,38 @@ export interface PostureDebugInfo {
 
 export class PostureAnalyzer {
   private baselinePitch: number | null = null;
+  private baselineYaw:   number | null = null;
   private smoothedPitch = 0;
-  private smoothedYaw = 0;
+  private smoothedYaw   = 0;
   private prevSmoothedPitch = 0;
   private pitchDirection: 'up' | 'down' | 'neutral' = 'neutral';
   private pendingNodDown = false;
   private nodTimestamps: number[] = [];
 
-  private readonly BASELINE_ALPHA = 0.003;
-  private readonly SMOOTH_ALPHA = 0.15;
-  private readonly SLIGHT_DROOP = 0.06;
+  private readonly BASELINE_ALPHA  = 0.003;
+  private readonly SMOOTH_ALPHA    = 0.15;
+  private readonly SLIGHT_DROOP    = 0.06;
   private readonly SUSTAINED_DROOP = 0.12;
-  private readonly NOD_MIN_AMPLITUDE = 0.04;
+  // Yaw thresholds (lateral head tilt / looking left-right)
+  private readonly YAW_SLIGHT      = 0.08;
+  private readonly YAW_SUSTAINED   = 0.16;
 
   update(pitch: number, yaw: number, now: number): PostureDebugInfo {
     if (this.baselinePitch === null) {
       this.baselinePitch = pitch;
+      this.baselineYaw   = yaw;
       this.smoothedPitch = pitch;
-      this.smoothedYaw = yaw;
+      this.smoothedYaw   = yaw;
     }
 
     this.smoothedPitch = ema(this.smoothedPitch, pitch, this.SMOOTH_ALPHA);
-    this.smoothedYaw = ema(this.smoothedYaw, yaw, this.SMOOTH_ALPHA);
+    this.smoothedYaw   = ema(this.smoothedYaw,   yaw,   this.SMOOTH_ALPHA);
 
+    // ── Nod detection (pitch direction reversals) ──────────────────────────
     const pitchDelta = this.smoothedPitch - this.prevSmoothedPitch;
     const newDir: 'up' | 'down' | 'neutral' =
-      pitchDelta > 0.005 ? 'down' :
-      pitchDelta < -0.005 ? 'up' :
+      pitchDelta >  0.005 ? 'down' :
+      pitchDelta < -0.005 ? 'up'   :
       'neutral';
 
     if (this.pitchDirection === 'down' && newDir === 'up') {
@@ -153,34 +158,44 @@ export class PostureAnalyzer {
         this.pendingNodDown = false;
       }
     }
-    if (newDir === 'down') {
-      this.pendingNodDown = true;
-    }
-    if (newDir !== 'neutral') {
-      this.pitchDirection = newDir;
-    }
+    if (newDir === 'down') this.pendingNodDown = true;
+    if (newDir !== 'neutral') this.pitchDirection = newDir;
     this.prevSmoothedPitch = this.smoothedPitch;
 
     this.nodTimestamps = this.nodTimestamps.filter(t => now - t <= 60000);
 
-    const deviation = this.smoothedPitch - this.baselinePitch;
+    // ── Pitch deviation (forward droop) ────────────────────────────────────
+    const pitchDev = this.smoothedPitch - this.baselinePitch!;
 
-    // Slowly update baseline when posture is stable
-    if (Math.abs(deviation) < this.SLIGHT_DROOP) {
-      this.baselinePitch = ema(this.baselinePitch, this.smoothedPitch, this.BASELINE_ALPHA);
+    // ── Yaw deviation (lateral tilt: left or right) ────────────────────────
+    const yawDev = Math.abs(this.smoothedYaw - this.baselineYaw!);
+
+    // Combined deviation — worst of the two axes drives the posture state
+    const deviation = Math.max(pitchDev, yawDev * 0.75);
+
+    // Slowly update baselines when posture is stable
+    if (pitchDev < this.SLIGHT_DROOP) {
+      this.baselinePitch = ema(this.baselinePitch!, this.smoothedPitch, this.BASELINE_ALPHA);
+    }
+    if (yawDev < this.YAW_SLIGHT) {
+      this.baselineYaw = ema(this.baselineYaw!, this.smoothedYaw, this.BASELINE_ALPHA);
     }
 
     const nodCount = this.nodTimestamps.length;
 
     let state: PostureState = 'stable';
-    if (nodCount >= 3) state = 'nodding';
-    else if (deviation > this.SUSTAINED_DROOP) state = 'sustained_droop';
-    else if (deviation > this.SLIGHT_DROOP) state = 'slight_droop';
+    if (nodCount >= 3) {
+      state = 'nodding';
+    } else if (pitchDev > this.SUSTAINED_DROOP || yawDev > this.YAW_SUSTAINED) {
+      state = 'sustained_droop';
+    } else if (pitchDev > this.SLIGHT_DROOP || yawDev > this.YAW_SLIGHT) {
+      state = 'slight_droop';
+    }
 
     return {
       state,
       currentPitch: this.smoothedPitch,
-      baselinePitch: this.baselinePitch,
+      baselinePitch: this.baselinePitch!,
       deviation,
       nodCount,
       yaw: this.smoothedYaw,
@@ -193,6 +208,7 @@ export class PostureAnalyzer {
 
   reset() {
     this.baselinePitch = null;
+    this.baselineYaw   = null;
     this.nodTimestamps = [];
     this.pendingNodDown = false;
     this.pitchDirection = 'neutral';
