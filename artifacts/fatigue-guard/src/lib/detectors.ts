@@ -108,14 +108,14 @@ export class YawnDetector {
 // Sign conventions (raw MediaPipe feed, front-facing non-mirrored webcam):
 //   pitch  > 0 → head drooping forward (nose moves toward chin)
 //   yaw    > 0 → nose right of face-centre in raw image = person turned LEFT
-//   roll   > 0 → right eye lower than left eye = person tilting RIGHT shoulder
+//   roll   > 0 → empirically maps to person tilting LEFT shoulder (eye geometry)
 //
 // After baseline subtraction the DEVIATION carries the same sign.
 // Classifier labels use person-perspective terminology:
 //   yawDev > 0  → "Turned Left"    (nose toward image-right = person's left)
 //   yawDev < 0  → "Turned Right"
-//   rollDev > 0 → "Tilted Right"   (right shoulder toward right ear)
-//   rollDev < 0 → "Tilted Left"
+//   rollDev > 0 → "Tilted Left"    (empirically confirmed)
+//   rollDev < 0 → "Tilted Right"
 // ─────────────────────────────────────────────────────────────────────────────
 
 export type PostureState  = 'stable' | 'slight_droop' | 'sustained_droop';
@@ -450,13 +450,13 @@ export class PostureAnalyzer {
   }
 
   // ── C. Roll → Tilt ────────────────────────────────────────────────────────
-  // rollDev > 0 = tilted to person's RIGHT shoulder
-  // rollDev < 0 = tilted to person's LEFT shoulder
+  // rollDev > 0 = tilted to person's LEFT shoulder (empirically confirmed)
+  // rollDev < 0 = tilted to person's RIGHT shoulder
   private _classifyTilt(rollDev: number, now: number): TiltState {
     const absRoll = Math.abs(rollDev);
     const dir: 'left' | 'right' | null =
-      rollDev >  this.TILT_THR ? 'right' :
-      rollDev < -this.TILT_THR ? 'left'  : null;
+      rollDev >  this.TILT_THR ? 'left'  :
+      rollDev < -this.TILT_THR ? 'right' : null;
 
     if (dir === null) {
       if (absRoll < this.TILT_CLEAR_THR) {

@@ -12,7 +12,6 @@ import { StudySprintPanel }     from '@/components/StudySprintPanel';
 import { DebugPanel }           from '@/components/DebugPanel';
 import { SleepModePanel }       from '@/components/SleepModePanel';
 import { DrivingModePanel }     from '@/components/DrivingModePanel';
-import { NotificationStatusCard } from '@/components/NotificationStatusCard';
 import { WellnessNudgeCard }    from '@/components/WellnessNudgeCard';
 import { useFatigue }           from '@/lib/FatigueContext';
 
@@ -55,36 +54,24 @@ export default function Dashboard() {
 
         {/* Top Row: Camera + Gauge */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+
+          {/* Left column: Mode info → Camera → Alert */}
           <div className="lg:col-span-2 flex flex-col gap-4">
+            <ModeInfoPanel />
             <WebcamFeed />
             <AlertBanner />
           </div>
+
+          {/* Right column: Score gauge + (study) sprint timer */}
           <div className="lg:col-span-1 flex flex-col gap-4">
             <FatigueGauge />
-            <NotificationStatusCard />
+            {mode === 'study' && <StudySprintPanel />}
           </div>
         </div>
 
         {/* Mode-specific panels */}
-        {mode === 'driving' && (
-          <DrivingModePanel />
-        )}
-
-        {mode === 'sleep' && (
-          <SleepModePanel />
-        )}
-
-        {/* Mode Info + Study Sprint (study only) */}
-        <div className={`grid gap-6 ${mode === 'study' ? 'grid-cols-1 lg:grid-cols-3' : 'grid-cols-1'}`}>
-          <div className={mode === 'study' ? 'lg:col-span-2' : ''}>
-            <ModeInfoPanel />
-          </div>
-          {mode === 'study' && (
-            <div className="lg:col-span-1">
-              <StudySprintPanel />
-            </div>
-          )}
-        </div>
+        {mode === 'driving' && <DrivingModePanel />}
+        {mode === 'sleep'   && <SleepModePanel />}
 
         {/* Metric Cards */}
         <MetricsCards />
