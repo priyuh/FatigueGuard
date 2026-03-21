@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { useFatigueEngine, OperatingMode, FatigueMetrics } from '@/hooks/use-fatigue-engine';
 import { useSaveSessionEvent } from '@workspace/api-client-react';
 import { useToast } from '@/hooks/use-toast';
@@ -9,6 +9,7 @@ export interface Alert {
   type: 'subtle_warning' | 'moderate_break' | 'urgent_high_risk';
   message: string;
   recommendation: string;
+  fatigueScore: number;
 }
 
 interface FatigueContextType {
@@ -23,6 +24,7 @@ interface FatigueContextType {
   metrics: FatigueMetrics;
   activeAlert: Alert | null;
   dismissAlert: () => void;
+  alertHistory: Alert[];
   sessionHistory: { time: string, score: number }[];
 }
 
@@ -32,22 +34,23 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
   const [mode, setMode] = useState<OperatingMode>('work');
   const [isDemoMode, setDemoMode] = useState(false);
   const [activeAlert, setActiveAlert] = useState<Alert | null>(null);
+  const [alertHistory, setAlertHistory] = useState<Alert[]>([]);
   const [sessionHistory, setSessionHistory] = useState<{ time: string, score: number }[]>([]);
-  
+
   const { videoRef, canvasRef, state } = useFatigueEngine(mode, isDemoMode);
   const { isReady, faceDetected, metrics } = state;
   const { toast } = useToast();
-  
-  const saveEventMutation = useSaveSessionEvent();
-  const lastAlertTime = React.useRef<number>(0);
 
-  // Maintain chart history (last 10 minutes = 600 seconds, updating every 2s for chart brevity)
+  const saveEventMutation = useSaveSessionEvent();
+  const lastAlertTime = useRef<number>(0);
+
+  // Maintain chart history (last 10 minutes, updating every 2s)
   useEffect(() => {
     const interval = setInterval(() => {
       setSessionHistory(prev => {
-        const nowStr = new Date().toLocaleTimeString([], { hour12: false, hour: '2-digit', minute:'2-digit', second:'2-digit' });
+        const nowStr = new Date().toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
         const newHistory = [...prev, { time: nowStr, score: metrics.score }];
-        if (newHistory.length > 300) newHistory.shift(); // Keep last 10 mins (at 2s intervals)
+        if (newHistory.length > 300) newHistory.shift();
         return newHistory;
       });
     }, 2000);
@@ -57,9 +60,8 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
   // Alert Manager Logic
   useEffect(() => {
     const now = Date.now();
-    // 30s cooldown between alerts
-    if (now - lastAlertTime.current < 30000 && !isDemoMode) return;
-    if (isDemoMode && now - lastAlertTime.current < 8000) return; // Faster alerts in demo
+    const cooldown = isDemoMode ? 8000 : 30000;
+    if (now - lastAlertTime.current < cooldown) return;
 
     let newAlert: Alert | null = null;
     const baseId = Date.now().toString();
@@ -71,7 +73,8 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
         timestamp: isoTime,
         type: 'urgent_high_risk',
         message: 'High fatigue risk detected!',
-        recommendation: 'Please stop activities immediately. Take a 15 minute break or rest your eyes.'
+        recommendation: 'Please stop activities immediately. Take a 15 minute break or rest your eyes.',
+        fatigueScore: metrics.score,
       };
     } else if (metrics.level === 'moderate') {
       newAlert = {
@@ -79,23 +82,27 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
         timestamp: isoTime,
         type: 'moderate_break',
         message: 'Moderate fatigue detected.',
-        recommendation: 'Consider taking a short break, standing up, and hydrating.'
+        recommendation: 'Consider taking a short break, standing up, and hydrating.',
+        fatigueScore: metrics.score,
       };
-    } else if (metrics.level === 'mild' && metrics.score > 40) { // Only alert on upper end of mild
+    } else if (metrics.level === 'mild' && metrics.score > 40) {
       newAlert = {
         id: baseId,
         timestamp: isoTime,
         type: 'subtle_warning',
         message: 'Early signs of fatigue.',
-        recommendation: 'Take a moment to look away from the screen and stretch.'
+        recommendation: 'Take a moment to look away from the screen and stretch.',
+        fatigueScore: metrics.score,
       };
     }
 
     if (newAlert) {
       setActiveAlert(newAlert);
+      // Accumulate into persistent local history
+      setAlertHistory(prev => [newAlert!, ...prev]);
       lastAlertTime.current = now;
-      
-      // Auto-save event when alert triggers
+
+      // Save to backend
       saveEventMutation.mutate({
         data: {
           timestamp: isoTime,
@@ -108,10 +115,10 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
           alertTriggered: true,
           alertType: newAlert.type,
           recommendation: newAlert.recommendation,
-          mode
+          mode,
         }
       });
-      
+
       toast({
         title: newAlert.message,
         description: newAlert.recommendation,
@@ -123,9 +130,8 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
   // Periodic Backend Sync (Every 15s)
   useEffect(() => {
     const interval = setInterval(() => {
-      // Don't spam empty events if not monitoring properly
       if (!faceDetected && !isDemoMode) return;
-      
+
       saveEventMutation.mutate({
         data: {
           timestamp: new Date().toISOString(),
@@ -136,7 +142,7 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
           yawnCount: metrics.yawnCount,
           headNodCount: metrics.headNodCount,
           alertTriggered: false,
-          mode
+          mode,
         }
       });
     }, 15000);
@@ -152,7 +158,8 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
       videoRef, canvasRef,
       isReady, faceDetected, metrics,
       activeAlert, dismissAlert,
-      sessionHistory
+      alertHistory,
+      sessionHistory,
     }}>
       {children}
     </FatigueContext.Provider>
