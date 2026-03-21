@@ -5,6 +5,7 @@ import { useSaveSessionEvent } from '@workspace/api-client-react';
 import { useToast } from '@/hooks/use-toast';
 import { notificationManager, NotificationPermissionState } from '@/lib/notification-manager';
 import { monitoringController, MonitoringState, MonitoringStatus } from '@/lib/monitoring-controller';
+import { reminderManager, Reminder } from '@/lib/reminder-manager';
 
 export interface Alert {
   id: string;
@@ -44,6 +45,9 @@ interface FatigueContextType {
   notifPermission: NotificationPermissionState;
   requestNotifPermission: () => Promise<void>;
   lastNotifTime: number;
+  // Wellness reminders
+  activeReminder: Reminder | null;
+  dismissReminder: () => void;
   // Monitoring state
   monitoringStatus: MonitoringStatus;
 }
@@ -59,6 +63,7 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
   const [sessionHistory, setSessionHistory] = useState<{ time: string; score: number }[]>([]);
   const [sprintDuration, setSprintDuration] = useState<number | null>(25 * 60);
   const [sprintRemaining, setSprintRemaining] = useState<number | null>(null);
+  const [activeReminder, setActiveReminder] = useState<Reminder | null>(null);
 
   // Notification state (sync from singleton + live Notification.permission check)
   const [notifPermission, setNotifPermission] = useState<NotificationPermissionState>(
@@ -78,6 +83,7 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
   const saveEvent = useSaveSessionEvent();
   const lastAlertTime = useRef(0);
   const sprintIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const sessionStartRef = useRef<number>(0);
 
   // Sync notification manager state
   useEffect(() => {
@@ -108,7 +114,39 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
   // Update monitoring controller when camera becomes ready
   useEffect(() => {
     monitoringController.setCameraActive(isReady);
+    if (isReady && sessionStartRef.current === 0) {
+      sessionStartRef.current = Date.now();
+    }
   }, [isReady]);
+
+  // Subscribe to reminder manager updates
+  useEffect(() => {
+    return reminderManager.subscribe(() => {
+      setActiveReminder(reminderManager.active);
+    });
+  }, []);
+
+  // Evaluate wellness reminders every 10 s
+  useEffect(() => {
+    const iv = setInterval(() => {
+      if (!faceDetected && !isDemoMode) return;
+      const sessionSecs = sessionStartRef.current > 0
+        ? Math.floor((Date.now() - sessionStartRef.current) / 1000)
+        : 0;
+      reminderManager.evaluate(metrics, sessionSecs, faceDetected || isDemoMode);
+      // When a new reminder fires and notifications are granted, also push it as a notification
+      if (reminderManager.active && notifPermission === 'granted') {
+        notificationManager.send(
+          `FatigueGuard Reminder: ${reminderManager.active.title}`,
+          reminderManager.active.body,
+          mode,
+          'mild',
+          'fatigueguard-reminder'
+        );
+      }
+    }, 10_000);
+    return () => clearInterval(iv);
+  }, [faceDetected, isDemoMode, metrics, mode, notifPermission]);
 
   // Register service worker
   useEffect(() => {
@@ -261,6 +299,11 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
 
   const dismissAlert = () => setActiveAlert(null);
 
+  const dismissReminder = () => {
+    reminderManager.dismiss();
+    setActiveReminder(null);
+  };
+
   const requestNotifPermission = async () => {
     await notificationManager.requestPermission();
     setNotifPermission(notificationManager.permission);
@@ -278,6 +321,7 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
       sprintDuration, setSprintDuration,
       sprintRemaining, startSprint, stopSprint,
       notifPermission, requestNotifPermission, lastNotifTime,
+      activeReminder, dismissReminder,
       monitoringStatus,
     }}>
       {children}

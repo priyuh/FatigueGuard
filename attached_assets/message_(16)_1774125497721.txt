@@ -1,0 +1,281 @@
+Fix and stabilize the current FatigueGuard project. Do not rebuild from scratch unless absolutely necessary. The current version has broken or weak posture logic, unreliable notifications, and I also want Git/GitHub workflow support cleaned up.
+
+Main goals for this pass:
+1. Fix head posture detection so it works properly again
+2. Add posture reminders like “Sit Straight” and similar wellness nudges
+3. Keep notifications working or make them clearly debuggable
+4. Add or verify Git/GitHub push workflow support from Replit
+5. Do this in a safe, minimal, stability-first way
+
+IMPORTANT:
+- Do not overcomplicate the logic
+- Do not make posture worse than before
+- Prefer restoring a stable working version of posture logic, then improving it slightly
+- Keep the webcam pipeline smooth
+- Refactor cleanly instead of layering messy patches
+- Keep this Replit-compatible
+
+-----------------------------------
+1. FIX HEAD POSTURE SYSTEM
+-----------------------------------
+
+The current posture system does not work properly. Fix it so the posture state updates live and meaningfully.
+
+Requirements:
+- Restore or preserve the last reasonably working webcam + posture behavior if possible
+- Use a short neutral baseline calibration step (5–10 seconds) when monitoring starts
+- Measure posture relative to the user’s baseline, not only absolute pitch/yaw
+- Smooth head pose values using rolling average or EMA
+- Do not classify posture from a single noisy frame
+- Use a rolling window for posture classification
+
+Track:
+- current head pitch
+- current head yaw
+- optional roll if useful
+- baseline pitch
+- posture deviation from baseline
+- posture state
+- nod count in recent window
+
+Posture states should be simple and reliable:
+- Stable Posture
+- Slight Forward Droop
+- Sustained Downward Tilt
+- Posture Instability
+
+Behavior:
+- Stable Posture = near baseline with small movement
+- Slight Forward Droop = moderate sustained downward deviation
+- Sustained Downward Tilt = larger deviation for longer duration
+- Posture Instability = too much movement or repeated unstable posture changes
+
+The posture card in the UI must visibly update in real time again.
+
+-----------------------------------
+2. SEPARATE HEAD NOD DETECTION
+-----------------------------------
+
+Create or fix a separate nod detector so it does not interfere with posture state classification.
+
+Requirements:
+- Detect real down-then-up motion using pitch changes
+- Require minimum amplitude and timing constraints
+- Ignore tiny normal head movements
+- Keep nod logic separate from posture-state logic
+- Show nod count in a rolling time window
+
+Frequent nodding should affect fatigue score, but should not overwrite the posture card incorrectly.
+
+-----------------------------------
+3. ADD POSTURE REMINDERS / WELLNESS NUDGES
+-----------------------------------
+
+Add a lightweight reminder/nudge system related to posture and fatigue. These should feel like helpful wellness reminders, not annoying spam.
+
+Examples:
+- Sit Straight
+- Lift Your Chin Slightly
+- Roll Your Shoulders Back
+- Take a Short Screen Break
+- Blink and Relax Your Eyes
+- Stretch for 30 Seconds
+- Hydrate Soon
+
+Requirements:
+- reminders should be context-aware
+- posture reminders should trigger when posture is poor for a sustained period
+- eye reminders should trigger when visual fatigue rises
+- break reminders should trigger on moderate fatigue or long sessions
+- do not spam reminders repeatedly
+- use cooldown logic
+- reminders should appear:
+  - in-app as a card/banner
+  - in notification text when appropriate and permission is enabled
+
+Add a reminder/recommendation engine that maps causes to suggestions:
+- slight/sustained droop → “Sit Straight” / “Lift Your Chin Slightly”
+- prolonged screen strain → “Blink and Relax Your Eyes”
+- long session duration → “Take a Short Screen Break”
+- rising fatigue trend → “Stretch for 30 Seconds” or “Hydrate Soon”
+
+-----------------------------------
+4. FIX YAWN LOGIC WITHOUT OVERBREAKING THINGS
+-----------------------------------
+
+The mouth/yawn logic should not count every open-close mouth movement as a yawn.
+
+Implement a simple, stable state-based yawn detector:
+- mouth_closed
+- mouth_open_candidate
+- confirmed_yawn
+- cooldown
+
+Rules:
+- mouth must exceed threshold
+- mouth must stay open long enough
+- peak openness must be strong enough
+- short mouth openings should be ignored
+- add cooldown after a confirmed yawn
+
+Show in debug/dev mode:
+- yawn state
+- mouth open duration
+- peak mouth openness
+- confirmed yawn count
+
+-----------------------------------
+5. NOTIFICATIONS
+-----------------------------------
+
+Fix or verify the notification system.
+
+Requirements:
+- show notification support and permission status in the UI
+- add button: Request Notification Permission
+- add button: Send Test Notification
+- log notification success/failure
+- if notifications are denied, show clear explanation
+- if granted, allow reminders/alerts to be sent as browser notifications
+- do not spam notifications
+- add cooldown logic
+
+Notification examples:
+- FatigueGuard Reminder: Sit Straight
+- FatigueGuard Reminder: Blink and Relax Your Eyes
+- FatigueGuard Alert: Fatigue indicators rising
+- FatigueGuard Alert: Sustained downward posture detected
+
+-----------------------------------
+6. BACKGROUND / HIDDEN TAB HANDLING
+-----------------------------------
+
+Do not fake full real-time webcam monitoring if the tab is hidden.
+
+Requirements:
+- use Page Visibility API and focus/blur events
+- show a clear monitoring state badge:
+  - Active Monitoring
+  - Limited Background Monitoring
+  - Paused: Hidden Tab / Browser Limited
+- when hidden, degrade gracefully and honestly
+- do not let hidden-tab time corrupt session analytics
+- preserve reminder and notification state where possible
+- recover smoothly when the user returns
+
+Keep this part minimal and stable. Do not break posture further trying to force hidden-tab monitoring.
+
+-----------------------------------
+7. DEBUG PANEL
+-----------------------------------
+
+Add a small developer/debug panel behind a toggle.
+
+Show:
+- current pitch
+- current yaw
+- baseline pitch
+- posture deviation
+- posture state
+- nod count
+- mouth open duration
+- yawn state
+- confirmed yawn count
+- monitoring state
+- document visibility state
+- notification support
+- notification permission
+- last notification status
+- estimated processing FPS
+
+This is for debugging and hackathon demo troubleshooting.
+
+-----------------------------------
+8. FATIGUE / EXPLANATION PANEL
+-----------------------------------
+
+Update the fatigue/explanation system so it uses the improved posture and reminder logic.
+
+Possible explanations:
+- Sustained downward posture detected
+- Frequent nodding suggests fatigue
+- Repeated confirmed yawns observed
+- High eye-closure percentage detected
+- Fatigue trend increasing
+- Extended screen session detected
+
+The explanation panel should reflect the dominant real cause, not something static.
+
+-----------------------------------
+9. GIT / GITHUB WORKFLOW SUPPORT
+-----------------------------------
+
+Set up and verify the Git/GitHub workflow in the safest way possible.
+
+Goals:
+- verify whether this Replit project is linked to a GitHub repo
+- if linked, identify current branch
+- identify whether there are uncommitted changes
+- make sure committing and pushing from Replit is supported
+- add a short README section called “Git Workflow”
+
+If Git integration is available in this project:
+- explain the safest workflow for commit + push from Replit
+- do not enable risky fully automatic pushes without explaining them
+- if agent auto-commit is available, explain it clearly
+- add guidance for reviewing diffs before pushing
+
+If the project is not linked:
+- explain what needs to be connected
+
+Do not fake Git status. Actually inspect the repo/project state if possible.
+
+-----------------------------------
+10. UI IMPROVEMENTS
+-----------------------------------
+
+Make sure the UI clearly shows:
+- posture card that updates live
+- reminder/recommendation card
+- notification status card
+- monitoring state badge
+- debug toggle
+- alert/reminder history if already present
+
+Keep the UI clean and hackathon-demo ready.
+
+-----------------------------------
+11. README UPDATE
+-----------------------------------
+
+Update the README to explain:
+- posture baseline calibration
+- posture state logic
+- nod detection logic
+- reminder system
+- yawn detection logic
+- notification support
+- hidden-tab / browser limitations
+- Git Workflow
+- setup/run instructions
+
+-----------------------------------
+12. IMPLEMENTATION CONSTRAINTS
+-----------------------------------
+
+- Keep dependencies lightweight
+- Prefer rule-based / temporal heuristics over heavy ML
+- Keep posture logic understandable and debuggable
+- Do not break working parts while fixing one area
+- Stability first, then polish
+- If needed, revert only the broken posture logic to a more stable version before improving it
+
+After implementing, provide:
+- updated file structure
+- summary of what was fixed
+- what was reverted if anything
+- what still needs work
+- how to test posture
+- how to test reminders
+- how to test notifications
+- Git/GitHub status and safest push workflow

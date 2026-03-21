@@ -13,6 +13,7 @@ import { DebugPanel }           from '@/components/DebugPanel';
 import { SleepModePanel }       from '@/components/SleepModePanel';
 import { DrivingModePanel }     from '@/components/DrivingModePanel';
 import { NotificationStatusCard } from '@/components/NotificationStatusCard';
+import { WellnessNudgeCard }    from '@/components/WellnessNudgeCard';
 import { useFatigue }           from '@/lib/FatigueContext';
 
 export default function Dashboard() {
@@ -87,6 +88,9 @@ export default function Dashboard() {
 
         {/* Metric Cards */}
         <MetricsCards />
+
+        {/* Wellness nudge (shown when a reminder is active) */}
+        <WellnessNudgeCard />
 
         {/* Charts + History */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

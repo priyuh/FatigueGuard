@@ -4,11 +4,12 @@ import { Card } from '@/components/ui/card';
 import { Terminal } from 'lucide-react';
 
 export function DebugPanel() {
-  const { metrics, mode, isTabVisible, faceDetected } = useFatigue();
+  const { metrics, mode, isTabVisible, faceDetected, notifPermission, lastNotifTime, monitoringStatus, activeReminder } = useFatigue();
   const d = metrics.debug;
 
   const rows: [string, string | number][] = [
     ['Mode',            mode],
+    ['Monitoring state', monitoringStatus.state],
     ['Tab visible',     isTabVisible ? 'yes' : 'no'],
     ['Face detected',   faceDetected ? 'yes' : 'no'],
     ['─── Eye ─────────────', ''],
@@ -24,6 +25,7 @@ export function DebugPanel() {
     ['─── Posture ──────────', ''],
     ['Posture state',   metrics.postureState],
     ['Pitch',           metrics.headPitch.toFixed(3)],
+    ['Yaw',             metrics.headYaw.toFixed(3)],
     ['Baseline pitch',  d.baselinePitch.toFixed(3)],
     ['Deviation',       metrics.postureDeviation.toFixed(3)],
     ['Nods (60 s)',     d.nodCount],
@@ -31,6 +33,11 @@ export function DebugPanel() {
     ['Score',           metrics.score],
     ['Level',           metrics.level],
     ['Reason',          metrics.reason],
+    ['─── Notifications ───', ''],
+    ['Notif permission', notifPermission],
+    ['Last notif sent',  lastNotifTime > 0 ? new Date(lastNotifTime).toLocaleTimeString() : 'never'],
+    ['─── Reminders ───────', ''],
+    ['Active reminder',  activeReminder?.id ?? 'none'],
   ];
 
   return (
@@ -40,7 +47,7 @@ export function DebugPanel() {
         <span className="text-sm font-semibold text-indigo-300">Debug Panel</span>
         <span className="ml-auto text-[10px] text-muted-foreground bg-indigo-500/10 px-2 py-0.5 rounded-full">DEV ONLY</span>
       </div>
-      <div className="font-mono text-[11px] space-y-0.5 max-h-72 overflow-y-auto pr-1">
+      <div className="font-mono text-[11px] space-y-0.5 max-h-80 overflow-y-auto pr-1">
         {rows.map(([k, v], i) =>
           String(k).startsWith('─') ? (
             <div key={i} className="text-indigo-500/50 pt-1">{k}</div>
@@ -49,7 +56,10 @@ export function DebugPanel() {
               <span className="text-muted-foreground/70">{k}</span>
               <span className={`text-right truncate max-w-[160px] ${
                 k === 'Yawn state' && v !== 'closed' && v !== 'cooldown'
-                  ? 'text-amber-400' : 'text-foreground/80'
+                  ? 'text-amber-400'
+                  : k === 'Active reminder' && v !== 'none'
+                  ? 'text-cyan-400'
+                  : 'text-foreground/80'
               }`}>{String(v)}</span>
             </div>
           )
