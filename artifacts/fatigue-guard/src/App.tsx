@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { FatigueProvider } from "@/lib/FatigueContext";
+import { AuthProvider } from "@/lib/AuthContext";
 import { HighFatigueModal } from "@/components/HighFatigueModal";
 import Dashboard from "@/pages/Dashboard";
 import NotFound from "@/pages/not-found";
@@ -23,10 +24,12 @@ function App() {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
-          <FatigueProvider>
-            <Router />
-            <HighFatigueModal />
-          </FatigueProvider>
+          <AuthProvider>
+            <FatigueProvider>
+              <Router />
+              <HighFatigueModal />
+            </FatigueProvider>
+          </AuthProvider>
         </WouterRouter>
         <Toaster />
       </TooltipProvider>

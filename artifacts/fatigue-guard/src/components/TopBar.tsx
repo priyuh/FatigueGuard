@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Shield, Bug, Volume2, VolumeX } from 'lucide-react';
 import { ModeSelector } from './ModeSelector';
 import { DemoMode } from './DemoMode';
+import { AuthButton } from './AuthButton';
 import { useFatigue } from '@/lib/FatigueContext';
 
 function formatTime(secs: number) {
@@ -11,7 +12,7 @@ function formatTime(secs: number) {
   return h > 0 ? `${h}:${m}:${s}` : `${m}:${s}`;
 }
 
-export function TopBar() {
+export function TopBar({ onSettingsOpen }: { onSettingsOpen?: () => void }) {
   const [sessionTime, setSessionTime] = useState(0);
   const { isDebugMode, setDebugMode, isSoundMuted, toggleSoundMute } = useFatigue();
 
@@ -69,6 +70,7 @@ export function TopBar() {
         </button>
         <DemoMode />
         <ModeSelector />
+        <AuthButton onSettingsOpen={onSettingsOpen} />
       </div>
     </header>
   );

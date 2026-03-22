@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { TopBar }               from '@/components/TopBar';
 import { WebcamFeed }           from '@/components/WebcamFeed';
 import { AlertBanner }          from '@/components/AlertBanner';
@@ -14,11 +14,13 @@ import { SleepModePanel }       from '@/components/SleepModePanel';
 import { DrivingModePanel }     from '@/components/DrivingModePanel';
 import { WellnessNudgeCard }    from '@/components/WellnessNudgeCard';
 import { NoFaceBanner }        from '@/components/NoFaceBanner';
+import { UserSettingsPanel }   from '@/components/UserSettingsPanel';
 import { useFatigue }           from '@/lib/FatigueContext';
 
 export default function Dashboard() {
   const { isDemoMode, isDebugMode, mode, monitoringStatus } = useFatigue();
   const { state: monState, detail: monDetail } = monitoringStatus;
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   return (
     <div className="min-h-screen bg-background relative overflow-x-hidden selection:bg-primary/30">
@@ -32,7 +34,8 @@ export default function Dashboard() {
         <div className="absolute bottom-[-10%] right-[-10%] w-[30%] h-[30%] rounded-full bg-indigo-500/10 blur-[120px]" />
       </div>
 
-      <TopBar />
+      <TopBar onSettingsOpen={() => setSettingsOpen(true)} />
+      {settingsOpen && <UserSettingsPanel onClose={() => setSettingsOpen(false)} />}
 
       <main className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
 

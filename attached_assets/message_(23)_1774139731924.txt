@@ -1,0 +1,266 @@
+Add OAuth login and Twilio SMS support to the existing FatigueGuard project.
+
+Do not rebuild from scratch unless necessary. Integrate this cleanly into the current app so each user can sign in, save their own profile and sleep schedule, and receive SMS alerts/reminders on their phone.
+
+Main goals:
+1. Add OAuth login (prefer Google OAuth)
+2. Add persistent user profiles tied to authenticated users
+3. Add sleep schedule settings per user
+4. Add Twilio SMS sending for fatigue alerts and sleep reminders
+5. Keep this secure, modular, and hackathon-ready
+
+Tech / platform preference:
+- Use Supabase for OAuth auth and database
+- Use Twilio for SMS
+- Keep the frontend in the current React app
+- Put Twilio sending logic on the backend/server side only
+- Do not expose Twilio secrets in the frontend
+
+-----------------------------------
+1. AUTHENTICATION WITH OAUTH
+-----------------------------------
+
+Implement OAuth login using Supabase Auth.
+
+Requirements:
+- Add Supabase Auth client setup
+- Use Google OAuth as the primary provider
+- Add Login button and Logout button
+- Add auth session persistence
+- Show signed-in user info in the UI
+- Add loading/error handling for auth state
+- Add a protected user settings area that only appears when logged in
+- Support redirect/callback handling properly
+- Keep the flow Replit-friendly
+
+User-facing behavior:
+- User clicks “Sign in with Google”
+- User completes OAuth
+- User is redirected back into the app
+- App loads the authenticated user session
+- App fetches or creates the user profile
+
+-----------------------------------
+2. USER PROFILE / DATABASE
+-----------------------------------
+
+Create a user profile table tied to the authenticated Supabase user ID.
+
+Profile fields:
+- user_id (same as auth user id)
+- email
+- full_name or display_name
+- phone_number
+- sms_alerts_enabled
+- push_alerts_enabled (optional if already exists)
+- target_bedtime
+- target_wake_time
+- quiet_hours_enabled
+- quiet_hours_start
+- quiet_hours_end
+- preferred_mode
+- created_at
+- updated_at
+
+Requirements:
+- Create the table and any needed migration / schema setup
+- Use row-level security so users can only read/write their own profile
+- On first login, create a profile row automatically if one does not already exist
+- Add profile read/update logic
+- Add a user settings form in the app
+
+-----------------------------------
+3. USER SETTINGS UI
+-----------------------------------
+
+Add a user settings page/card for logged-in users.
+
+Fields:
+- phone number
+- SMS alerts enabled toggle
+- bedtime
+- wake time
+- quiet hours enabled toggle
+- quiet hours start/end
+- preferred mode
+
+Add validation:
+- phone number format validation
+- required fields where appropriate
+- save success/error messages
+
+Also add:
+- “Send test SMS” button
+- “Save sleep schedule” button
+
+-----------------------------------
+4. TWILIO SMS BACKEND
+-----------------------------------
+
+Add Twilio SMS sending on the backend only.
+
+Requirements:
+- Use Twilio environment variables:
+  - TWILIO_ACCOUNT_SID
+  - TWILIO_AUTH_TOKEN
+  - TWILIO_PHONE_NUMBER
+- Do not expose these to the frontend
+- Create a backend endpoint/service that sends SMS using Twilio
+- Add input validation and error handling
+- Log delivery attempts and failures cleanly
+- Add a test endpoint or function for sending a test SMS to the logged-in user’s saved phone number
+
+Supported SMS use cases:
+A. High fatigue alert
+Example:
+“FatigueGuard: Your fatigue level is elevated. Please take a short break, sit upright, and rest your eyes.”
+
+B. Sleep reminder
+Example:
+“FatigueGuard: Your target bedtime is in 30 minutes. Start winding down now.”
+
+C. Driving mode critical alert
+Example:
+“FatigueGuard: High fatigue risk detected. If driving, pull over safely when possible.”
+
+D. Test SMS
+Example:
+“FatigueGuard test message: SMS alerts are configured correctly.”
+
+-----------------------------------
+5. ALERT / SCHEDULE INTEGRATION
+-----------------------------------
+
+Integrate SMS into the current app’s alert system in a controlled way.
+
+Requirements:
+- Only send SMS for meaningful events, not every UI update
+- Add cooldown logic so SMS is not spammy
+- Recommended:
+  - send SMS only for high-severity fatigue events
+  - send sleep reminder SMS based on saved sleep schedule
+- Add logic so if fatigue score rises above a critical threshold and sms_alerts_enabled is true, backend can trigger SMS
+- Add logic so if bedtime reminder time is reached and sms_alerts_enabled is true, backend can trigger SMS
+
+Important:
+- Respect quiet hours if configured
+- Do not send non-critical SMS during quiet hours unless explicitly allowed
+- Do not send duplicate messages repeatedly
+
+-----------------------------------
+6. SLEEP SCHEDULE SUPPORT
+-----------------------------------
+
+Add sleep schedule support per user.
+
+Requirements:
+- Save target bedtime and wake time in the profile
+- Add sleep reminder timing logic
+- Show sleep schedule summary in the UI
+- Add messaging like:
+  - “Bedtime in 30 minutes”
+  - “Wind-down period recommended”
+- Make this user-specific and persistent after login
+
+-----------------------------------
+7. ARCHITECTURE / SECURITY
+-----------------------------------
+
+Security requirements:
+- Twilio credentials must remain server-side only
+- Use environment variables for all secrets
+- Frontend should call backend API for SMS actions
+- Supabase auth session should identify the user
+- Backend should verify the authenticated user before sending test SMS or reading profile-linked data
+- Do not let arbitrary users send SMS to arbitrary phone numbers through the client
+
+-----------------------------------
+8. UI ADDITIONS
+-----------------------------------
+
+Add or update these UI components:
+- Sign in with Google button
+- Signed-in user badge/card
+- Logout button
+- User settings/profile panel
+- Sleep schedule settings card
+- SMS alerts toggle
+- Test SMS button
+- Save settings button
+- last SMS status / last SMS sent timestamp if practical
+
+-----------------------------------
+9. README UPDATE
+-----------------------------------
+
+Update README with:
+- how OAuth login works
+- how to configure Supabase
+- how to configure Google OAuth in Supabase
+- how to add redirect URLs
+- how to configure Twilio
+- required environment variables
+- how profile storage works
+- how sleep schedules work
+- how SMS alerts are triggered
+- security notes about server-side Twilio usage
+
+-----------------------------------
+10. ENVIRONMENT VARIABLES
+-----------------------------------
+
+Document and use these environment variables:
+Frontend / shared:
+- SUPABASE_URL
+- SUPABASE_ANON_KEY
+
+Backend only:
+- TWILIO_ACCOUNT_SID
+- TWILIO_AUTH_TOKEN
+- TWILIO_PHONE_NUMBER
+
+If needed for server-side Supabase operations:
+- SUPABASE_SERVICE_ROLE_KEY
+But only use service role key on the backend, never in the frontend.
+
+-----------------------------------
+11. ACCEPTANCE TESTS
+-----------------------------------
+
+After implementing, verify:
+1. User can sign in with Google OAuth
+2. Session persists correctly
+3. User profile is created automatically on first login
+4. User can save phone number and sleep schedule
+5. User can enable SMS alerts
+6. User can send a test SMS
+7. Twilio SMS is sent only through backend code
+8. A critical fatigue event can trigger SMS
+9. A sleep reminder can trigger SMS
+10. Quiet hours are respected
+11. Logout works correctly
+
+-----------------------------------
+12. IMPLEMENTATION CONSTRAINTS
+-----------------------------------
+
+- Keep this Replit-compatible
+- Keep it modular and readable
+- Do not break existing fatigue dashboard behavior
+- Use the current app structure where possible
+- Prefer working MVP over overengineering
+- If needed, stub scheduler behavior simply but clearly
+- Make sure all broken imports/state wiring are fixed
+
+-----------------------------------
+13. FINAL OUTPUT
+-----------------------------------
+
+After implementing, provide:
+- updated file structure
+- summary of files changed
+- SQL/schema or migration for user profile table
+- how OAuth is configured
+- how Twilio SMS sending works
+- how to test login, profile save, and test SMS
+- any limitations or setup steps I must complete manually in Supabase/Twilio
