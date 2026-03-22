@@ -56,21 +56,24 @@ export default function Dashboard() {
           </div>
         )}
 
-        {/* Top Row: Camera + Gauge */}
+        {/* Mode info — full width */}
+        <ModeInfoPanel />
+
+        {/* Score gauge + Camera side by side */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
 
-          {/* Left column: Mode info → Camera → Alert */}
-          <div className="lg:col-span-2 flex flex-col gap-4">
-            <ModeInfoPanel />
-            <WebcamFeed />
-            <AlertBanner />
-            <NoFaceBanner />
-          </div>
-
-          {/* Right column: Score gauge + (study) sprint timer */}
+          {/* Left column: Score gauge → alerts */}
           <div className="lg:col-span-1 flex flex-col gap-4">
             <FatigueGauge />
             {mode === 'study' && <StudySprintPanel />}
+            <AlertBanner />
+            <NoFaceBanner />
+            <WellnessNudgeCard />
+          </div>
+
+          {/* Right column: Camera */}
+          <div className="lg:col-span-2 flex flex-col gap-4">
+            <WebcamFeed />
           </div>
         </div>
 
@@ -80,9 +83,6 @@ export default function Dashboard() {
 
         {/* Metric Cards */}
         <MetricsCards />
-
-        {/* Wellness nudge (shown when a reminder is active) */}
-        <WellnessNudgeCard />
 
         {/* Charts + History */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
