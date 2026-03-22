@@ -7,6 +7,7 @@ import { notificationManager, NotificationPermissionState } from '@/lib/notifica
 import { monitoringController, MonitoringState, MonitoringStatus } from '@/lib/monitoring-controller';
 import { reminderManager, Reminder } from '@/lib/reminder-manager';
 import { alertSoundManager } from '@/lib/alert-sound';
+import { noFaceManager, NoFacePhase, BreakSummary } from '@/lib/no-face-manager';
 
 export interface Alert {
   id: string;
@@ -59,6 +60,11 @@ interface FatigueContextType {
   // High-fatigue modal
   isHighFatigueModalOpen: boolean;
   dismissHighFatigueModal: () => void;
+  // No-face / break tracking
+  noFacePhase: NoFacePhase;
+  noFaceAwayDurationSecs: number;
+  lastBreakSummary: BreakSummary | null;
+  dismissBreakSummary: () => void;
 }
 
 const FatigueContext = createContext<FatigueContextType | null>(null);
@@ -79,6 +85,16 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
   const prevSoundLevelRef   = useRef<'none' | 'warn' | 'high'>('none');
   const lastSoundPlayedRef  = useRef(0);
   const SOUND_COOLDOWN_MS   = 30_000; // min ms before replaying the same sound level
+
+  // ── No-face / break tracking ───────────────────────────────────────────────
+  const [noFacePhase, setNoFacePhase]                   = useState<NoFacePhase>(noFaceManager.phase);
+  const [noFaceAwayDurationSecs, setNoFaceAwayDurationSecs] = useState(0);
+  const [lastBreakSummary, setLastBreakSummary]         = useState<BreakSummary | null>(null);
+  // Stable refs so the 1-Hz interval closure never captures stale values
+  const faceDetectedRef = useRef(false);
+  const nfScoreRef      = useRef(0);
+  const nfLevelRef      = useRef('focused');
+  const prevNfPhaseRef  = useRef<NoFacePhase>('present'); // to detect transitions
 
   // ── High-fatigue modal ─────────────────────────────────────────────────────
   const [isHighFatigueModalOpen, setIsHighFatigueModalOpen] = useState(false);
@@ -115,6 +131,63 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
       setIsSoundMuted(alertSoundManager.muted);
     });
   }, []);
+
+  // ── No-face manager integration ────────────────────────────────────────────
+
+  // Keep stable refs in sync with the latest values so the 1-Hz interval
+  // always reads current data without being recreated on every change.
+  useEffect(() => { faceDetectedRef.current = faceDetected; },   [faceDetected]);
+  useEffect(() => { nfScoreRef.current      = metrics.score; },  [metrics.score]);
+  useEffect(() => { nfLevelRef.current      = metrics.level; },  [metrics.level]);
+
+  // 1-Hz tick: drives the no-face state machine
+  useEffect(() => {
+    const iv = setInterval(() => {
+      noFaceManager.update(
+        faceDetectedRef.current,
+        nfScoreRef.current,
+        nfLevelRef.current,
+      );
+    }, 1000);
+    return () => clearInterval(iv);
+  }, []); // stable — never recreated
+
+  // Subscribe to no-face manager and sync React state
+  const notifPermissionRef = useRef<NotificationPermissionState>('default');
+  const modeRef            = useRef<OperatingMode>('work');
+  useEffect(() => { notifPermissionRef.current = notifPermission; }, [notifPermission]);
+  useEffect(() => { modeRef.current = mode; }, [mode]);
+
+  useEffect(() => {
+    return noFaceManager.subscribe(() => {
+      const phase   = noFaceManager.phase;
+      const summary = noFaceManager.lastBreakSummary;
+      const prevPhase = prevNfPhaseRef.current;
+
+      setNoFacePhase(phase);
+      setNoFaceAwayDurationSecs(noFaceManager.awayDurationSecs);
+      setLastBreakSummary(summary);
+
+      // Detect the away→present transition to show feedback
+      if (prevPhase === 'away' && phase === 'present' && summary) {
+        if (summary.type !== 'micro') {
+          toast({ title: summary.message, description: summary.submessage });
+        }
+        // Browser notification if user had high fatigue when they left
+        if (summary.wasHighFatigue && notifPermissionRef.current === 'granted') {
+          notificationManager.send(
+            'FatigueGuard: Break Complete',
+            `You took a ${summary.type.replace('_', ' ')} break. ${summary.submessage}`,
+            modeRef.current,
+            summary.type === 'recovery' || summary.type === 'break' ? 'moderate' : 'mild',
+            'fatigueguard-break',
+          );
+        }
+      }
+
+      prevNfPhaseRef.current = phase;
+    });
+  }, []); // stable — toast and notificationManager are stable references
 
   // ── Sound + high-fatigue modal trigger ─────────────────────────────────────
   // Runs every time the score or level changes.
@@ -396,6 +469,11 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
 
   const toggleSoundMute = () => alertSoundManager.toggleMute();
 
+  const dismissBreakSummary = () => {
+    noFaceManager.clearBreakSummary();
+    setLastBreakSummary(null);
+  };
+
   const dismissReminder = () => {
     reminderManager.dismiss();
     setActiveReminder(null);
@@ -425,6 +503,10 @@ export function FatigueProvider({ children }: { children: React.ReactNode }) {
       toggleSoundMute,
       isHighFatigueModalOpen,
       dismissHighFatigueModal,
+      noFacePhase,
+      noFaceAwayDurationSecs,
+      lastBreakSummary,
+      dismissBreakSummary,
     }}>
       {children}
     </FatigueContext.Provider>

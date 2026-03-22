@@ -1,10 +1,28 @@
 import React from 'react';
 import { useFatigue } from '@/lib/FatigueContext';
-import { CameraOff, ScanFace, MonitorX, Radio, RefreshCw } from 'lucide-react';
+import { CameraOff, Clock, Coffee, ScanFace, MonitorX, Radio, RefreshCw, Sunrise } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 
+function fmtSecs(secs: number): string {
+  if (secs < 60) return `${secs}s`;
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  return `${m}:${s.toString().padStart(2, '0')}`;
+}
+
+function breakHintLabel(secs: number): string {
+  if (secs < 30)  return 'Micro-break';
+  if (secs < 180) return 'Short break';
+  if (secs < 600) return 'Break';
+  return 'Recovery break';
+}
+
 export function WebcamFeed() {
-  const { videoRef, canvasRef, isReady, faceDetected, monitoringStatus, metrics, recalibrate } = useFatigue();
+  const {
+    videoRef, canvasRef, isReady, faceDetected,
+    monitoringStatus, metrics, recalibrate,
+    noFacePhase, noFaceAwayDurationSecs,
+  } = useFatigue();
   const { state, label } = monitoringStatus;
 
   const isActive     = state === 'active';
@@ -41,10 +59,40 @@ export function WebcamFeed() {
       )}
 
       {isReady && !faceDetected && isActive && !isCalibrating && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-background/60 backdrop-blur-sm text-muted-foreground z-10 transition-all duration-500">
-          <CameraOff className="w-12 h-12 mb-4 text-destructive opacity-80" />
-          <p className="font-medium">No face detected</p>
-          <p className="text-sm mt-1">Position your face in view</p>
+        <div className="absolute inset-0 flex flex-col items-center justify-center backdrop-blur-sm z-10 transition-all duration-500"
+             style={{ background: noFacePhase === 'away' ? 'rgba(0,0,0,0.55)' : 'rgba(15,17,23,0.6)' }}>
+          {noFacePhase === 'away' ? (
+            /* ── User is away — show break timer ─────────────────────── */
+            <>
+              <div className="w-14 h-14 mb-4 rounded-2xl bg-amber-500/15 border border-amber-500/25 flex items-center justify-center">
+                {noFaceAwayDurationSecs < 180
+                  ? <Coffee className="w-7 h-7 text-amber-400" />
+                  : <Sunrise className="w-7 h-7 text-amber-400" />}
+              </div>
+              <p className="font-semibold text-amber-300 text-base">User Away</p>
+              <p className="font-mono text-3xl font-bold text-amber-200 mt-1 tabular-nums">
+                {fmtSecs(noFaceAwayDurationSecs)}
+              </p>
+              <p className="text-xs text-amber-500/70 mt-1">
+                {breakHintLabel(noFaceAwayDurationSecs)}
+              </p>
+              <p className="text-[11px] text-white/30 mt-3">Score frozen — see break banner below</p>
+            </>
+          ) : noFacePhase === 'checking' ? (
+            /* ── Grace period — face just disappeared ─────────────────── */
+            <>
+              <Clock className="w-10 h-10 mb-3 text-amber-400/60 animate-pulse" />
+              <p className="font-medium text-amber-300/80">Step away detected…</p>
+              <p className="text-sm mt-1 text-white/40">Return within 3 s to stay in session</p>
+            </>
+          ) : (
+            /* ── Default — searching for face ─────────────────────────── */
+            <>
+              <CameraOff className="w-12 h-12 mb-4 text-destructive opacity-80" />
+              <p className="font-medium text-muted-foreground">No face detected</p>
+              <p className="text-sm mt-1 text-muted-foreground">Position your face in view</p>
+            </>
+          )}
         </div>
       )}
 

@@ -13,6 +13,7 @@ import { DebugPanel }           from '@/components/DebugPanel';
 import { SleepModePanel }       from '@/components/SleepModePanel';
 import { DrivingModePanel }     from '@/components/DrivingModePanel';
 import { WellnessNudgeCard }    from '@/components/WellnessNudgeCard';
+import { NoFaceBanner }        from '@/components/NoFaceBanner';
 import { useFatigue }           from '@/lib/FatigueContext';
 
 export default function Dashboard() {
@@ -60,6 +61,7 @@ export default function Dashboard() {
             <ModeInfoPanel />
             <WebcamFeed />
             <AlertBanner />
+            <NoFaceBanner />
           </div>
 
           {/* Right column: Score gauge + (study) sprint timer */}

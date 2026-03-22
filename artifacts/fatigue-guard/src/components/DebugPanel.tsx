@@ -1,6 +1,7 @@
 import React from 'react';
 import { useFatigue } from '@/lib/FatigueContext';
 import { alertSoundManager } from '@/lib/alert-sound';
+import { noFaceManager } from '@/lib/no-face-manager';
 import { Card } from '@/components/ui/card';
 import { Terminal } from 'lucide-react';
 
@@ -9,6 +10,7 @@ export function DebugPanel() {
     metrics, mode, isTabVisible, faceDetected,
     notifPermission, lastNotifTime, monitoringStatus, activeReminder,
     isSoundMuted, isHighFatigueModalOpen,
+    noFacePhase, noFaceAwayDurationSecs, lastBreakSummary,
   } = useFatigue();
   const d = metrics.debug;
 
@@ -89,6 +91,12 @@ export function DebugPanel() {
     ['Modal open',       isHighFatigueModalOpen ? 'YES' : 'no'],
     ['HF threshold',     '75'],
     ['HF clear thr.',    '65'],
+
+    ['─── No-Face / Break ───', ''],
+    ['NF phase',         noFacePhase],
+    ['Away secs',        noFacePhase === 'away' ? noFaceAwayDurationSecs : '-'],
+    ['Score@leave',      noFacePhase !== 'present' ? noFaceManager.scoreAtLeave : '-'],
+    ['Last break type',  lastBreakSummary?.type ?? 'none'],
   ];
 
   const stateVal = (key: string, val: string | number) => {
@@ -103,6 +111,9 @@ export function DebugPanel() {
     if (key === 'Modal open' && val === 'YES') return 'text-rose-400 font-bold';
     if (key === 'Sound muted' && val === 'yes') return 'text-amber-400';
     if (key === 'Audio unlocked' && String(val).startsWith('no')) return 'text-yellow-400';
+    if (key === 'NF phase' && val === 'away') return 'text-amber-300 font-semibold';
+    if (key === 'NF phase' && val === 'checking') return 'text-yellow-400';
+    if (key === 'Last break type' && val !== 'none') return 'text-cyan-400';
     return 'text-foreground/80';
   };
 

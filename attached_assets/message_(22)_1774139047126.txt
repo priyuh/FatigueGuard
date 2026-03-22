@@ -1,0 +1,95 @@
+Add a “No-Face Mode” system to handle when the user’s face is not detected.
+
+Current problem:
+- the app stops being useful when the face is out of view
+- fatigue tracking and insights break when no face is detected
+
+Goal:
+Make the system still useful and intelligent when the face is missing.
+
+-----------------------------------
+1. NO-FACE DETECTION
+-----------------------------------
+
+- detect when face is not present for more than 3–5 seconds
+- switch system state to “No-Face Mode”
+
+-----------------------------------
+2. BREAK DETECTION
+-----------------------------------
+
+When in No-Face Mode:
+- start a break timer
+- track duration of absence
+
+Classify:
+- short absence = micro-break
+- medium absence = break
+- long absence = recovery
+
+-----------------------------------
+3. FATIGUE STATE HANDLING
+-----------------------------------
+
+- do NOT reset fatigue score when face disappears
+- instead:
+  - freeze last fatigue state
+  - gradually decay fatigue over time
+
+-----------------------------------
+4. RETURN HANDLING
+-----------------------------------
+
+When face is detected again:
+- stop break timer
+- classify break quality
+- show message:
+  - “Good break — fatigue reduced”
+  - “Short break detected — consider a longer rest”
+
+-----------------------------------
+5. UI CHANGES
+-----------------------------------
+
+Add:
+- monitoring state:
+  - Face Detected
+  - No-Face Mode (User Away)
+- break timer display
+- break summary
+
+-----------------------------------
+6. OPTIONAL NOTIFICATIONS
+-----------------------------------
+
+If fatigue was high before leaving:
+- send notification:
+  - “You stepped away during high fatigue — take a proper break”
+
+-----------------------------------
+7. DEBUG
+-----------------------------------
+
+Show:
+- face_detected true/false
+- no-face timer
+- break duration
+- fatigue decay
+
+-----------------------------------
+8. ACCEPTANCE TESTS
+-----------------------------------
+
+- when face disappears, system switches to No-Face Mode
+- break timer starts
+- fatigue does not reset instantly
+- when face returns, break is classified and feedback shown
+
+-----------------------------------
+9. OUTPUT
+-----------------------------------
+
+Explain:
+- how No-Face Mode works
+- how fatigue persists
+- how break classification works
